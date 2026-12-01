@@ -126,7 +126,42 @@ func scanSecretPayloads(ctx context.Context, st payloadScanStore, d payloadDecry
 		return n, err
 	}
 	m, err := scanPayloadPages(ctx, st, true, d, visit)
-	return n + m, err
+	if err != nil {
+		return n + m, err
+	}
+	// Brokered GitHub OAuth tokens are sealed with the same cipher, so a key
+	// rotation must see them too (github-oauth-broker-contract §2).
+	o := 0
+	if sc, ok := st.(store.UserGitHubOAuthPayloadScanner); ok {
+		o, err = scanUserGitHubOAuthPages(ctx, sc, d, visit)
+	}
+	return n + m + o, err
+}
+
+// scanUserGitHubOAuthPages visits every sealed user_github_oauth token.
+func scanUserGitHubOAuthPages(ctx context.Context, sc store.UserGitHubOAuthPayloadScanner, d payloadDecrypter, visit func(ScanRow) error) (int, error) {
+	const what = "user GitHub OAuth payloads"
+	n := 0
+	after := ""
+	for {
+		page, err := sc.ScanUserGitHubOAuthPayloads(ctx, after, store.MaxSecretPayloadScan)
+		if err != nil {
+			return n, fmt.Errorf("scanning %s: %w", what, err)
+		}
+		for _, p := range page {
+			if p.ID <= after {
+				return n, fmt.Errorf("scanning %s: the store returned rows out of ID order", what)
+			}
+			after = p.ID
+			n++
+			if err := visit(ScanRow{ID: p.ID, Key: p.Key, Scope: p.Scope, ScopeID: p.ScopeID, Version: p.Version, Class: classifyPayload(d, p)}); err != nil {
+				return n, err
+			}
+		}
+		if len(page) == 0 {
+			return n, nil
+		}
+	}
 }
 
 // scanPayloadPages visits every stored secret row, or with pending every
