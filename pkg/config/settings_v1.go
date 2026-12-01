@@ -1730,6 +1730,10 @@ type V1GitHubAppConfig struct {
 	AppSlug               string   `json:"app_slug,omitempty" yaml:"app_slug,omitempty" koanf:"app_slug"`
 	CommandMentionAliases []string `json:"command_mention_aliases,omitempty" yaml:"command_mention_aliases,omitempty" koanf:"command_mention_aliases"`
 	ExtraReposPolicy      string   `json:"extra_repos_policy,omitempty" yaml:"extra_repos_policy,omitempty" koanf:"extra_repos_policy"`
+	OAuthClientID         string   `json:"oauth_client_id,omitempty" yaml:"oauth_client_id,omitempty" koanf:"oauth_client_id"`
+	OAuthClientSecretPath string   `json:"oauth_client_secret_path,omitempty" yaml:"oauth_client_secret_path,omitempty" koanf:"oauth_client_secret_path"`
+	OAuthRedirectURL      string   `json:"oauth_redirect_url,omitempty" yaml:"oauth_redirect_url,omitempty" koanf:"oauth_redirect_url"`
+	OAuthAPIBaseURL       string   `json:"oauth_api_base_url,omitempty" yaml:"oauth_api_base_url,omitempty" koanf:"oauth_api_base_url"`
 }
 
 // V1JiraConfig holds the Jira Cloud site configuration in settings.yaml format.
@@ -5733,6 +5737,10 @@ func ConvertV1ServerToGlobalConfig(v1 *V1ServerConfig) *GlobalConfig {
 		gc.GitHubApp.AppSlug = v1.GitHubApp.AppSlug
 		gc.GitHubApp.CommandMentionAliases = append([]string(nil), v1.GitHubApp.CommandMentionAliases...)
 		gc.GitHubApp.ExtraReposPolicy = v1.GitHubApp.ExtraReposPolicy
+		gc.GitHubApp.OAuthClientID = v1.GitHubApp.OAuthClientID
+		gc.GitHubApp.OAuthClientSecretPath = v1.GitHubApp.OAuthClientSecretPath
+		gc.GitHubApp.OAuthRedirectURL = v1.GitHubApp.OAuthRedirectURL
+		gc.GitHubApp.OAuthAPIBaseURL = v1.GitHubApp.OAuthAPIBaseURL
 	}
 
 	// Jira
@@ -6252,6 +6260,10 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 			AppSlug:               gc.GitHubApp.AppSlug,
 			CommandMentionAliases: append([]string(nil), gc.GitHubApp.CommandMentionAliases...),
 			ExtraReposPolicy:      gc.GitHubApp.ExtraReposPolicy,
+			OAuthClientID:         gc.GitHubApp.OAuthClientID,
+			OAuthClientSecretPath: gc.GitHubApp.OAuthClientSecretPath,
+			OAuthRedirectURL:      gc.GitHubApp.OAuthRedirectURL,
+			OAuthAPIBaseURL:       gc.GitHubApp.OAuthAPIBaseURL,
 		}
 	}
 
