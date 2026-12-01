@@ -20,6 +20,7 @@ import (
 	"entgo.io/ent"
 	"entgo.io/ent/dialect/entsql"
 	"entgo.io/ent/schema"
+	"entgo.io/ent/schema/edge"
 	"entgo.io/ent/schema/field"
 	"entgo.io/ent/schema/index"
 	"github.com/google/uuid"
@@ -29,7 +30,7 @@ import (
 // brokered by the Hub. There is one row per Hub user, created lazily on first
 // connect and never deleted on disconnect so generation stays monotonic.
 //
-// The primary key is the Hub user id (stored as user_id). The access and
+// user_id is unique and cascades with the user. The access and
 // refresh tokens are sealed with the Hub's secret.ValueCipher before they
 // reach this schema; they are never stored in plaintext and the refresh token
 // never leaves the Hub. github_user_id, github_login and noreply_email are
@@ -43,7 +44,11 @@ type UserGitHubOAuth struct {
 func (UserGitHubOAuth) Fields() []ent.Field {
 	return []ent.Field{
 		field.UUID("id", uuid.UUID{}).
-			StorageKey("user_id").
+			Default(uuid.New).
+			Immutable(),
+		// user_id is the Hub user this grant belongs to (one row per user).
+		field.UUID("user_id", uuid.UUID{}).
+			Unique().
 			Immutable(),
 		// status is one of unconnected, connected, revoking, reauth_required.
 		field.Enum("status").
@@ -100,6 +105,18 @@ func (UserGitHubOAuth) Fields() []ent.Field {
 		field.Time("updated_at").
 			Default(time.Now).
 			UpdateDefault(time.Now),
+	}
+}
+
+// Edges of the UserGitHubOAuth.
+func (UserGitHubOAuth) Edges() []ent.Edge {
+	return []ent.Edge{
+		edge.From("user", User.Type).
+			Ref("github_oauth").
+			Field("user_id").
+			Unique().
+			Required().
+			Immutable(),
 	}
 }
 
