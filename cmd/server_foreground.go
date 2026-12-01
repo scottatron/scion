@@ -3433,6 +3433,10 @@ func buildHubServerConfig(cfg *config.GlobalConfig, hubEndpoint, devAuthToken st
 			InstallationURL:       cfg.GitHubApp.InstallationURL,
 			AppSlug:               cfg.GitHubApp.AppSlug,
 			CommandMentionAliases: append([]string(nil), cfg.GitHubApp.CommandMentionAliases...),
+			OAuthClientID:         cfg.GitHubApp.OAuthClientID,
+			OAuthClientSecretPath: cfg.GitHubApp.OAuthClientSecretPath,
+			OAuthRedirectURL:      cfg.GitHubApp.OAuthRedirectURL,
+			OAuthAPIBaseURL:       cfg.GitHubApp.OAuthAPIBaseURL,
 		},
 		OAuthConfig: hub.OAuthConfig{
 			Web: hub.OAuthClientConfig{
