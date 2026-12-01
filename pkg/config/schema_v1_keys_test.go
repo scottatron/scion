@@ -131,6 +131,10 @@ server:
     api_base_url: https://api.github.com
     webhooks_enabled: true
     installation_url: https://github.com/apps/x/installations/new
+    oauth_client_id: Iv1.x
+    oauth_client_secret_path: /run/github-app-oauth/client-secret
+    oauth_redirect_url: https://hub.example.com/api/v1/github-oauth/callback
+    oauth_api_base_url: https://api.github.com
   oidc_login:
     enabled: true
     display_name: Corp SSO
