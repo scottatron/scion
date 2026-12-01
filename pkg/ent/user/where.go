@@ -1459,6 +1459,29 @@ func HasExecContainerWith(preds ...predicate.UserExecContainer) predicate.User {
 	})
 }
 
+// HasGithubOauth applies the HasEdge predicate on the "github_oauth" edge.
+func HasGithubOauth() predicate.User {
+	return predicate.User(func(s *sql.Selector) {
+		step := sqlgraph.NewStep(
+			sqlgraph.From(Table, FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, false, GithubOauthTable, GithubOauthColumn),
+		)
+		sqlgraph.HasNeighbors(s, step)
+	})
+}
+
+// HasGithubOauthWith applies the HasEdge predicate on the "github_oauth" edge with a given conditions (other predicates).
+func HasGithubOauthWith(preds ...predicate.UserGitHubOAuth) predicate.User {
+	return predicate.User(func(s *sql.Selector) {
+		step := newGithubOauthStep()
+		sqlgraph.HasNeighborsWith(s, step, func(s *sql.Selector) {
+			for _, p := range preds {
+				p(s)
+			}
+		})
+	})
+}
+
 // HasTestIdentityLoginCode applies the HasEdge predicate on the "test_identity_login_code" edge.
 func HasTestIdentityLoginCode() predicate.User {
 	return predicate.User(func(s *sql.Selector) {

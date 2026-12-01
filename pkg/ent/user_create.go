@@ -20,6 +20,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/testidentitylogincode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/user"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usergithuboauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/google/uuid"
 )
@@ -414,6 +415,25 @@ func (_c *UserCreate) SetExecContainer(v *UserExecContainer) *UserCreate {
 	return _c.SetExecContainerID(v.ID)
 }
 
+// SetGithubOauthID sets the "github_oauth" edge to the UserGitHubOAuth entity by ID.
+func (_c *UserCreate) SetGithubOauthID(id uuid.UUID) *UserCreate {
+	_c.mutation.SetGithubOauthID(id)
+	return _c
+}
+
+// SetNillableGithubOauthID sets the "github_oauth" edge to the UserGitHubOAuth entity by ID if the given value is not nil.
+func (_c *UserCreate) SetNillableGithubOauthID(id *uuid.UUID) *UserCreate {
+	if id != nil {
+		_c = _c.SetGithubOauthID(*id)
+	}
+	return _c
+}
+
+// SetGithubOauth sets the "github_oauth" edge to the UserGitHubOAuth entity.
+func (_c *UserCreate) SetGithubOauth(v *UserGitHubOAuth) *UserCreate {
+	return _c.SetGithubOauthID(v.ID)
+}
+
 // SetTestIdentityLoginCodeID sets the "test_identity_login_code" edge to the TestIdentityLoginCode entity by ID.
 func (_c *UserCreate) SetTestIdentityLoginCodeID(id uuid.UUID) *UserCreate {
 	_c.mutation.SetTestIdentityLoginCodeID(id)
@@ -746,6 +766,22 @@ func (_c *UserCreate) createSpec() (*User, *sqlgraph.CreateSpec) {
 			Bidi:    false,
 			Target: &sqlgraph.EdgeTarget{
 				IDSpec: sqlgraph.NewFieldSpec(userexeccontainer.FieldID, field.TypeUUID),
+			},
+		}
+		for _, k := range nodes {
+			edge.Target.Nodes = append(edge.Target.Nodes, k)
+		}
+		_spec.Edges = append(_spec.Edges, edge)
+	}
+	if nodes := _c.mutation.GithubOauthIDs(); len(nodes) > 0 {
+		edge := &sqlgraph.EdgeSpec{
+			Rel:     sqlgraph.O2O,
+			Inverse: false,
+			Table:   user.GithubOauthTable,
+			Columns: []string{user.GithubOauthColumn},
+			Bidi:    false,
+			Target: &sqlgraph.EdgeTarget{
+				IDSpec: sqlgraph.NewFieldSpec(usergithuboauth.FieldID, field.TypeUUID),
 			},
 		}
 		for _, k := range nodes {

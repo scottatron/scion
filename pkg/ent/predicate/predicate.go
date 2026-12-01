@@ -405,6 +405,9 @@ type UserDeletionAgent func(*sql.Selector)
 // UserExecContainer is the predicate function for userexeccontainer builders.
 type UserExecContainer func(*sql.Selector)
 
+// UserGitHubOAuth is the predicate function for usergithuboauth builders.
+type UserGitHubOAuth func(*sql.Selector)
+
 // UserTerminalWorkspace is the predicate function for userterminalworkspace builders.
 type UserTerminalWorkspace func(*sql.Selector)
 

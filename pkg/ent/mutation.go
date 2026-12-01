@@ -147,6 +147,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usergithuboauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/webhookendpoint"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
@@ -296,6 +297,7 @@ const (
 	TypeUserDeletion                  = "UserDeletion"
 	TypeUserDeletionAgent             = "UserDeletionAgent"
 	TypeUserExecContainer             = "UserExecContainer"
+	TypeUserGitHubOAuth               = "UserGitHubOAuth"
 	TypeUserTerminalWorkspace         = "UserTerminalWorkspace"
 	TypeWebhookEndpoint               = "WebhookEndpoint"
 )
@@ -164441,6 +164443,8 @@ type UserMutation struct {
 	clearedterminal_workspace       bool
 	exec_container                  *uuid.UUID
 	clearedexec_container           bool
+	github_oauth                    *uuid.UUID
+	clearedgithub_oauth             bool
 	test_identity_login_code        *uuid.UUID
 	clearedtest_identity_login_code bool
 	done                            bool
@@ -165804,6 +165808,45 @@ func (m *UserMutation) ResetExecContainer() {
 	m.clearedexec_container = false
 }
 
+// SetGithubOauthID sets the "github_oauth" edge to the UserGitHubOAuth entity by id.
+func (m *UserMutation) SetGithubOauthID(id uuid.UUID) {
+	m.github_oauth = &id
+}
+
+// ClearGithubOauth clears the "github_oauth" edge to the UserGitHubOAuth entity.
+func (m *UserMutation) ClearGithubOauth() {
+	m.clearedgithub_oauth = true
+}
+
+// GithubOauthCleared reports if the "github_oauth" edge to the UserGitHubOAuth entity was cleared.
+func (m *UserMutation) GithubOauthCleared() bool {
+	return m.clearedgithub_oauth
+}
+
+// GithubOauthID returns the "github_oauth" edge ID in the mutation.
+func (m *UserMutation) GithubOauthID() (id uuid.UUID, exists bool) {
+	if m.github_oauth != nil {
+		return *m.github_oauth, true
+	}
+	return
+}
+
+// GithubOauthIDs returns the "github_oauth" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// GithubOauthID instead. It exists only for internal usage by the builders.
+func (m *UserMutation) GithubOauthIDs() (ids []uuid.UUID) {
+	if id := m.github_oauth; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetGithubOauth resets all changes to the "github_oauth" edge.
+func (m *UserMutation) ResetGithubOauth() {
+	m.github_oauth = nil
+	m.clearedgithub_oauth = false
+}
+
 // SetTestIdentityLoginCodeID sets the "test_identity_login_code" edge to the TestIdentityLoginCode entity by id.
 func (m *UserMutation) SetTestIdentityLoginCodeID(id uuid.UUID) {
 	m.test_identity_login_code = &id
@@ -166418,7 +166461,7 @@ func (m *UserMutation) ResetField(name string) error {
 
 // AddedEdges returns all edge names that were set/added in this mutation.
 func (m *UserMutation) AddedEdges() []string {
-	edges := make([]string, 0, 7)
+	edges := make([]string, 0, 8)
 	if m.owned_groups != nil {
 		edges = append(edges, user.EdgeOwnedGroups)
 	}
@@ -166436,6 +166479,9 @@ func (m *UserMutation) AddedEdges() []string {
 	}
 	if m.exec_container != nil {
 		edges = append(edges, user.EdgeExecContainer)
+	}
+	if m.github_oauth != nil {
+		edges = append(edges, user.EdgeGithubOauth)
 	}
 	if m.test_identity_login_code != nil {
 		edges = append(edges, user.EdgeTestIdentityLoginCode)
@@ -166479,6 +166525,10 @@ func (m *UserMutation) AddedIDs(name string) []ent.Value {
 		if id := m.exec_container; id != nil {
 			return []ent.Value{*id}
 		}
+	case user.EdgeGithubOauth:
+		if id := m.github_oauth; id != nil {
+			return []ent.Value{*id}
+		}
 	case user.EdgeTestIdentityLoginCode:
 		if id := m.test_identity_login_code; id != nil {
 			return []ent.Value{*id}
@@ -166489,7 +166539,7 @@ func (m *UserMutation) AddedIDs(name string) []ent.Value {
 
 // RemovedEdges returns all edge names that were removed in this mutation.
 func (m *UserMutation) RemovedEdges() []string {
-	edges := make([]string, 0, 7)
+	edges := make([]string, 0, 8)
 	if m.removedowned_groups != nil {
 		edges = append(edges, user.EdgeOwnedGroups)
 	}
@@ -166539,7 +166589,7 @@ func (m *UserMutation) RemovedIDs(name string) []ent.Value {
 
 // ClearedEdges returns all edge names that were cleared in this mutation.
 func (m *UserMutation) ClearedEdges() []string {
-	edges := make([]string, 0, 7)
+	edges := make([]string, 0, 8)
 	if m.clearedowned_groups {
 		edges = append(edges, user.EdgeOwnedGroups)
 	}
@@ -166557,6 +166607,9 @@ func (m *UserMutation) ClearedEdges() []string {
 	}
 	if m.clearedexec_container {
 		edges = append(edges, user.EdgeExecContainer)
+	}
+	if m.clearedgithub_oauth {
+		edges = append(edges, user.EdgeGithubOauth)
 	}
 	if m.clearedtest_identity_login_code {
 		edges = append(edges, user.EdgeTestIdentityLoginCode)
@@ -166580,6 +166633,8 @@ func (m *UserMutation) EdgeCleared(name string) bool {
 		return m.clearedterminal_workspace
 	case user.EdgeExecContainer:
 		return m.clearedexec_container
+	case user.EdgeGithubOauth:
+		return m.clearedgithub_oauth
 	case user.EdgeTestIdentityLoginCode:
 		return m.clearedtest_identity_login_code
 	}
@@ -166595,6 +166650,9 @@ func (m *UserMutation) ClearEdge(name string) error {
 		return nil
 	case user.EdgeExecContainer:
 		m.ClearExecContainer()
+		return nil
+	case user.EdgeGithubOauth:
+		m.ClearGithubOauth()
 		return nil
 	case user.EdgeTestIdentityLoginCode:
 		m.ClearTestIdentityLoginCode()
@@ -166624,6 +166682,9 @@ func (m *UserMutation) ResetEdge(name string) error {
 		return nil
 	case user.EdgeExecContainer:
 		m.ResetExecContainer()
+		return nil
+	case user.EdgeGithubOauth:
+		m.ResetGithubOauth()
 		return nil
 	case user.EdgeTestIdentityLoginCode:
 		m.ResetTestIdentityLoginCode()
@@ -170225,6 +170286,1611 @@ func (m *UserExecContainerMutation) ResetEdge(name string) error {
 		return nil
 	}
 	return fmt.Errorf("unknown UserExecContainer edge %s", name)
+}
+
+// UserGitHubOAuthMutation represents an operation that mutates the UserGitHubOAuth nodes in the graph.
+type UserGitHubOAuthMutation struct {
+	config
+	op                         Op
+	typ                        string
+	id                         *uuid.UUID
+	status                     *usergithuboauth.Status
+	status_reason              *string
+	generation                 *int64
+	addgeneration              *int64
+	github_user_id             *int64
+	addgithub_user_id          *int64
+	github_login               *string
+	display_name               *string
+	noreply_email              *string
+	access_token_enc           *string
+	refresh_token_enc          *string
+	access_token_expires_at    *time.Time
+	refresh_token_expires_at   *time.Time
+	connected_at               *time.Time
+	last_refreshed_at          *time.Time
+	refresh_attempt_started_at *time.Time
+	status_changed_at          *time.Time
+	created_at                 *time.Time
+	updated_at                 *time.Time
+	clearedFields              map[string]struct{}
+	user                       *uuid.UUID
+	cleareduser                bool
+	done                       bool
+	oldValue                   func(context.Context) (*UserGitHubOAuth, error)
+	predicates                 []predicate.UserGitHubOAuth
+}
+
+var _ ent.Mutation = (*UserGitHubOAuthMutation)(nil)
+
+// usergithuboauthOption allows management of the mutation configuration using functional options.
+type usergithuboauthOption func(*UserGitHubOAuthMutation)
+
+// newUserGitHubOAuthMutation creates new mutation for the UserGitHubOAuth entity.
+func newUserGitHubOAuthMutation(c config, op Op, opts ...usergithuboauthOption) *UserGitHubOAuthMutation {
+	m := &UserGitHubOAuthMutation{
+		config:        c,
+		op:            op,
+		typ:           TypeUserGitHubOAuth,
+		clearedFields: make(map[string]struct{}),
+	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
+}
+
+// withUserGitHubOAuthID sets the ID field of the mutation.
+func withUserGitHubOAuthID(id uuid.UUID) usergithuboauthOption {
+	return func(m *UserGitHubOAuthMutation) {
+		var (
+			err   error
+			once  sync.Once
+			value *UserGitHubOAuth
+		)
+		m.oldValue = func(ctx context.Context) (*UserGitHubOAuth, error) {
+			once.Do(func() {
+				if m.done {
+					err = errors.New("querying old values post mutation is not allowed")
+				} else {
+					value, err = m.Client().UserGitHubOAuth.Get(ctx, id)
+				}
+			})
+			return value, err
+		}
+		m.id = &id
+	}
+}
+
+// withUserGitHubOAuth sets the old UserGitHubOAuth of the mutation.
+func withUserGitHubOAuth(node *UserGitHubOAuth) usergithuboauthOption {
+	return func(m *UserGitHubOAuthMutation) {
+		m.oldValue = func(context.Context) (*UserGitHubOAuth, error) {
+			return node, nil
+		}
+		m.id = &node.ID
+	}
+}
+
+// Client returns a new `ent.Client` from the mutation. If the mutation was
+// executed in a transaction (ent.Tx), a transactional client is returned.
+func (m UserGitHubOAuthMutation) Client() *Client {
+	client := &Client{config: m.config}
+	client.init()
+	return client
+}
+
+// Tx returns an `ent.Tx` for mutations that were executed in transactions;
+// it returns an error otherwise.
+func (m UserGitHubOAuthMutation) Tx() (*Tx, error) {
+	if _, ok := m.driver.(*txDriver); !ok {
+		return nil, errors.New("ent: mutation is not running in a transaction")
+	}
+	tx := &Tx{config: m.config}
+	tx.init()
+	return tx, nil
+}
+
+// SetID sets the value of the id field. Note that this
+// operation is only accepted on creation of UserGitHubOAuth entities.
+func (m *UserGitHubOAuthMutation) SetID(id uuid.UUID) {
+	m.id = &id
+}
+
+// ID returns the ID value in the mutation. Note that the ID is only available
+// if it was provided to the builder or after it was returned from the database.
+func (m *UserGitHubOAuthMutation) ID() (id uuid.UUID, exists bool) {
+	if m.id == nil {
+		return
+	}
+	return *m.id, true
+}
+
+// IDs queries the database and returns the entity ids that match the mutation's predicate.
+// That means, if the mutation is applied within a transaction with an isolation level such
+// as sql.LevelSerializable, the returned ids match the ids of the rows that will be updated
+// or updated by the mutation.
+func (m *UserGitHubOAuthMutation) IDs(ctx context.Context) ([]uuid.UUID, error) {
+	switch {
+	case m.op.Is(OpUpdateOne | OpDeleteOne):
+		id, exists := m.ID()
+		if exists {
+			return []uuid.UUID{id}, nil
+		}
+		fallthrough
+	case m.op.Is(OpUpdate | OpDelete):
+		return m.Client().UserGitHubOAuth.Query().Where(m.predicates...).IDs(ctx)
+	default:
+		return nil, fmt.Errorf("IDs is not allowed on %s operations", m.op)
+	}
+}
+
+// SetUserID sets the "user_id" field.
+func (m *UserGitHubOAuthMutation) SetUserID(u uuid.UUID) {
+	m.user = &u
+}
+
+// UserID returns the value of the "user_id" field in the mutation.
+func (m *UserGitHubOAuthMutation) UserID() (r uuid.UUID, exists bool) {
+	v := m.user
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUserID returns the old "user_id" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldUserID(ctx context.Context) (v uuid.UUID, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUserID: %w", err)
+	}
+	return oldValue.UserID, nil
+}
+
+// ResetUserID resets all changes to the "user_id" field.
+func (m *UserGitHubOAuthMutation) ResetUserID() {
+	m.user = nil
+}
+
+// SetStatus sets the "status" field.
+func (m *UserGitHubOAuthMutation) SetStatus(u usergithuboauth.Status) {
+	m.status = &u
+}
+
+// Status returns the value of the "status" field in the mutation.
+func (m *UserGitHubOAuthMutation) Status() (r usergithuboauth.Status, exists bool) {
+	v := m.status
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatus returns the old "status" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldStatus(ctx context.Context) (v usergithuboauth.Status, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatus is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatus requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatus: %w", err)
+	}
+	return oldValue.Status, nil
+}
+
+// ResetStatus resets all changes to the "status" field.
+func (m *UserGitHubOAuthMutation) ResetStatus() {
+	m.status = nil
+}
+
+// SetStatusReason sets the "status_reason" field.
+func (m *UserGitHubOAuthMutation) SetStatusReason(s string) {
+	m.status_reason = &s
+}
+
+// StatusReason returns the value of the "status_reason" field in the mutation.
+func (m *UserGitHubOAuthMutation) StatusReason() (r string, exists bool) {
+	v := m.status_reason
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatusReason returns the old "status_reason" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldStatusReason(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatusReason is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatusReason requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatusReason: %w", err)
+	}
+	return oldValue.StatusReason, nil
+}
+
+// ClearStatusReason clears the value of the "status_reason" field.
+func (m *UserGitHubOAuthMutation) ClearStatusReason() {
+	m.status_reason = nil
+	m.clearedFields[usergithuboauth.FieldStatusReason] = struct{}{}
+}
+
+// StatusReasonCleared returns if the "status_reason" field was cleared in this mutation.
+func (m *UserGitHubOAuthMutation) StatusReasonCleared() bool {
+	_, ok := m.clearedFields[usergithuboauth.FieldStatusReason]
+	return ok
+}
+
+// ResetStatusReason resets all changes to the "status_reason" field.
+func (m *UserGitHubOAuthMutation) ResetStatusReason() {
+	m.status_reason = nil
+	delete(m.clearedFields, usergithuboauth.FieldStatusReason)
+}
+
+// SetGeneration sets the "generation" field.
+func (m *UserGitHubOAuthMutation) SetGeneration(i int64) {
+	m.generation = &i
+	m.addgeneration = nil
+}
+
+// Generation returns the value of the "generation" field in the mutation.
+func (m *UserGitHubOAuthMutation) Generation() (r int64, exists bool) {
+	v := m.generation
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGeneration returns the old "generation" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldGeneration(ctx context.Context) (v int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGeneration is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGeneration requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGeneration: %w", err)
+	}
+	return oldValue.Generation, nil
+}
+
+// AddGeneration adds i to the "generation" field.
+func (m *UserGitHubOAuthMutation) AddGeneration(i int64) {
+	if m.addgeneration != nil {
+		*m.addgeneration += i
+	} else {
+		m.addgeneration = &i
+	}
+}
+
+// AddedGeneration returns the value that was added to the "generation" field in this mutation.
+func (m *UserGitHubOAuthMutation) AddedGeneration() (r int64, exists bool) {
+	v := m.addgeneration
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ResetGeneration resets all changes to the "generation" field.
+func (m *UserGitHubOAuthMutation) ResetGeneration() {
+	m.generation = nil
+	m.addgeneration = nil
+}
+
+// SetGithubUserID sets the "github_user_id" field.
+func (m *UserGitHubOAuthMutation) SetGithubUserID(i int64) {
+	m.github_user_id = &i
+	m.addgithub_user_id = nil
+}
+
+// GithubUserID returns the value of the "github_user_id" field in the mutation.
+func (m *UserGitHubOAuthMutation) GithubUserID() (r int64, exists bool) {
+	v := m.github_user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGithubUserID returns the old "github_user_id" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldGithubUserID(ctx context.Context) (v *int64, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGithubUserID is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGithubUserID requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGithubUserID: %w", err)
+	}
+	return oldValue.GithubUserID, nil
+}
+
+// AddGithubUserID adds i to the "github_user_id" field.
+func (m *UserGitHubOAuthMutation) AddGithubUserID(i int64) {
+	if m.addgithub_user_id != nil {
+		*m.addgithub_user_id += i
+	} else {
+		m.addgithub_user_id = &i
+	}
+}
+
+// AddedGithubUserID returns the value that was added to the "github_user_id" field in this mutation.
+func (m *UserGitHubOAuthMutation) AddedGithubUserID() (r int64, exists bool) {
+	v := m.addgithub_user_id
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// ClearGithubUserID clears the value of the "github_user_id" field.
+func (m *UserGitHubOAuthMutation) ClearGithubUserID() {
+	m.github_user_id = nil
+	m.addgithub_user_id = nil
+	m.clearedFields[usergithuboauth.FieldGithubUserID] = struct{}{}
+}
+
+// GithubUserIDCleared returns if the "github_user_id" field was cleared in this mutation.
+func (m *UserGitHubOAuthMutation) GithubUserIDCleared() bool {
+	_, ok := m.clearedFields[usergithuboauth.FieldGithubUserID]
+	return ok
+}
+
+// ResetGithubUserID resets all changes to the "github_user_id" field.
+func (m *UserGitHubOAuthMutation) ResetGithubUserID() {
+	m.github_user_id = nil
+	m.addgithub_user_id = nil
+	delete(m.clearedFields, usergithuboauth.FieldGithubUserID)
+}
+
+// SetGithubLogin sets the "github_login" field.
+func (m *UserGitHubOAuthMutation) SetGithubLogin(s string) {
+	m.github_login = &s
+}
+
+// GithubLogin returns the value of the "github_login" field in the mutation.
+func (m *UserGitHubOAuthMutation) GithubLogin() (r string, exists bool) {
+	v := m.github_login
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldGithubLogin returns the old "github_login" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldGithubLogin(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldGithubLogin is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldGithubLogin requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldGithubLogin: %w", err)
+	}
+	return oldValue.GithubLogin, nil
+}
+
+// ClearGithubLogin clears the value of the "github_login" field.
+func (m *UserGitHubOAuthMutation) ClearGithubLogin() {
+	m.github_login = nil
+	m.clearedFields[usergithuboauth.FieldGithubLogin] = struct{}{}
+}
+
+// GithubLoginCleared returns if the "github_login" field was cleared in this mutation.
+func (m *UserGitHubOAuthMutation) GithubLoginCleared() bool {
+	_, ok := m.clearedFields[usergithuboauth.FieldGithubLogin]
+	return ok
+}
+
+// ResetGithubLogin resets all changes to the "github_login" field.
+func (m *UserGitHubOAuthMutation) ResetGithubLogin() {
+	m.github_login = nil
+	delete(m.clearedFields, usergithuboauth.FieldGithubLogin)
+}
+
+// SetDisplayName sets the "display_name" field.
+func (m *UserGitHubOAuthMutation) SetDisplayName(s string) {
+	m.display_name = &s
+}
+
+// DisplayName returns the value of the "display_name" field in the mutation.
+func (m *UserGitHubOAuthMutation) DisplayName() (r string, exists bool) {
+	v := m.display_name
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldDisplayName returns the old "display_name" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldDisplayName(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldDisplayName is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldDisplayName requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldDisplayName: %w", err)
+	}
+	return oldValue.DisplayName, nil
+}
+
+// ClearDisplayName clears the value of the "display_name" field.
+func (m *UserGitHubOAuthMutation) ClearDisplayName() {
+	m.display_name = nil
+	m.clearedFields[usergithuboauth.FieldDisplayName] = struct{}{}
+}
+
+// DisplayNameCleared returns if the "display_name" field was cleared in this mutation.
+func (m *UserGitHubOAuthMutation) DisplayNameCleared() bool {
+	_, ok := m.clearedFields[usergithuboauth.FieldDisplayName]
+	return ok
+}
+
+// ResetDisplayName resets all changes to the "display_name" field.
+func (m *UserGitHubOAuthMutation) ResetDisplayName() {
+	m.display_name = nil
+	delete(m.clearedFields, usergithuboauth.FieldDisplayName)
+}
+
+// SetNoreplyEmail sets the "noreply_email" field.
+func (m *UserGitHubOAuthMutation) SetNoreplyEmail(s string) {
+	m.noreply_email = &s
+}
+
+// NoreplyEmail returns the value of the "noreply_email" field in the mutation.
+func (m *UserGitHubOAuthMutation) NoreplyEmail() (r string, exists bool) {
+	v := m.noreply_email
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldNoreplyEmail returns the old "noreply_email" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldNoreplyEmail(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldNoreplyEmail is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldNoreplyEmail requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldNoreplyEmail: %w", err)
+	}
+	return oldValue.NoreplyEmail, nil
+}
+
+// ClearNoreplyEmail clears the value of the "noreply_email" field.
+func (m *UserGitHubOAuthMutation) ClearNoreplyEmail() {
+	m.noreply_email = nil
+	m.clearedFields[usergithuboauth.FieldNoreplyEmail] = struct{}{}
+}
+
+// NoreplyEmailCleared returns if the "noreply_email" field was cleared in this mutation.
+func (m *UserGitHubOAuthMutation) NoreplyEmailCleared() bool {
+	_, ok := m.clearedFields[usergithuboauth.FieldNoreplyEmail]
+	return ok
+}
+
+// ResetNoreplyEmail resets all changes to the "noreply_email" field.
+func (m *UserGitHubOAuthMutation) ResetNoreplyEmail() {
+	m.noreply_email = nil
+	delete(m.clearedFields, usergithuboauth.FieldNoreplyEmail)
+}
+
+// SetAccessTokenEnc sets the "access_token_enc" field.
+func (m *UserGitHubOAuthMutation) SetAccessTokenEnc(s string) {
+	m.access_token_enc = &s
+}
+
+// AccessTokenEnc returns the value of the "access_token_enc" field in the mutation.
+func (m *UserGitHubOAuthMutation) AccessTokenEnc() (r string, exists bool) {
+	v := m.access_token_enc
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAccessTokenEnc returns the old "access_token_enc" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldAccessTokenEnc(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAccessTokenEnc is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAccessTokenEnc requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAccessTokenEnc: %w", err)
+	}
+	return oldValue.AccessTokenEnc, nil
+}
+
+// ClearAccessTokenEnc clears the value of the "access_token_enc" field.
+func (m *UserGitHubOAuthMutation) ClearAccessTokenEnc() {
+	m.access_token_enc = nil
+	m.clearedFields[usergithuboauth.FieldAccessTokenEnc] = struct{}{}
+}
+
+// AccessTokenEncCleared returns if the "access_token_enc" field was cleared in this mutation.
+func (m *UserGitHubOAuthMutation) AccessTokenEncCleared() bool {
+	_, ok := m.clearedFields[usergithuboauth.FieldAccessTokenEnc]
+	return ok
+}
+
+// ResetAccessTokenEnc resets all changes to the "access_token_enc" field.
+func (m *UserGitHubOAuthMutation) ResetAccessTokenEnc() {
+	m.access_token_enc = nil
+	delete(m.clearedFields, usergithuboauth.FieldAccessTokenEnc)
+}
+
+// SetRefreshTokenEnc sets the "refresh_token_enc" field.
+func (m *UserGitHubOAuthMutation) SetRefreshTokenEnc(s string) {
+	m.refresh_token_enc = &s
+}
+
+// RefreshTokenEnc returns the value of the "refresh_token_enc" field in the mutation.
+func (m *UserGitHubOAuthMutation) RefreshTokenEnc() (r string, exists bool) {
+	v := m.refresh_token_enc
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRefreshTokenEnc returns the old "refresh_token_enc" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldRefreshTokenEnc(ctx context.Context) (v *string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRefreshTokenEnc is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRefreshTokenEnc requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRefreshTokenEnc: %w", err)
+	}
+	return oldValue.RefreshTokenEnc, nil
+}
+
+// ClearRefreshTokenEnc clears the value of the "refresh_token_enc" field.
+func (m *UserGitHubOAuthMutation) ClearRefreshTokenEnc() {
+	m.refresh_token_enc = nil
+	m.clearedFields[usergithuboauth.FieldRefreshTokenEnc] = struct{}{}
+}
+
+// RefreshTokenEncCleared returns if the "refresh_token_enc" field was cleared in this mutation.
+func (m *UserGitHubOAuthMutation) RefreshTokenEncCleared() bool {
+	_, ok := m.clearedFields[usergithuboauth.FieldRefreshTokenEnc]
+	return ok
+}
+
+// ResetRefreshTokenEnc resets all changes to the "refresh_token_enc" field.
+func (m *UserGitHubOAuthMutation) ResetRefreshTokenEnc() {
+	m.refresh_token_enc = nil
+	delete(m.clearedFields, usergithuboauth.FieldRefreshTokenEnc)
+}
+
+// SetAccessTokenExpiresAt sets the "access_token_expires_at" field.
+func (m *UserGitHubOAuthMutation) SetAccessTokenExpiresAt(t time.Time) {
+	m.access_token_expires_at = &t
+}
+
+// AccessTokenExpiresAt returns the value of the "access_token_expires_at" field in the mutation.
+func (m *UserGitHubOAuthMutation) AccessTokenExpiresAt() (r time.Time, exists bool) {
+	v := m.access_token_expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldAccessTokenExpiresAt returns the old "access_token_expires_at" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldAccessTokenExpiresAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldAccessTokenExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldAccessTokenExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldAccessTokenExpiresAt: %w", err)
+	}
+	return oldValue.AccessTokenExpiresAt, nil
+}
+
+// ClearAccessTokenExpiresAt clears the value of the "access_token_expires_at" field.
+func (m *UserGitHubOAuthMutation) ClearAccessTokenExpiresAt() {
+	m.access_token_expires_at = nil
+	m.clearedFields[usergithuboauth.FieldAccessTokenExpiresAt] = struct{}{}
+}
+
+// AccessTokenExpiresAtCleared returns if the "access_token_expires_at" field was cleared in this mutation.
+func (m *UserGitHubOAuthMutation) AccessTokenExpiresAtCleared() bool {
+	_, ok := m.clearedFields[usergithuboauth.FieldAccessTokenExpiresAt]
+	return ok
+}
+
+// ResetAccessTokenExpiresAt resets all changes to the "access_token_expires_at" field.
+func (m *UserGitHubOAuthMutation) ResetAccessTokenExpiresAt() {
+	m.access_token_expires_at = nil
+	delete(m.clearedFields, usergithuboauth.FieldAccessTokenExpiresAt)
+}
+
+// SetRefreshTokenExpiresAt sets the "refresh_token_expires_at" field.
+func (m *UserGitHubOAuthMutation) SetRefreshTokenExpiresAt(t time.Time) {
+	m.refresh_token_expires_at = &t
+}
+
+// RefreshTokenExpiresAt returns the value of the "refresh_token_expires_at" field in the mutation.
+func (m *UserGitHubOAuthMutation) RefreshTokenExpiresAt() (r time.Time, exists bool) {
+	v := m.refresh_token_expires_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRefreshTokenExpiresAt returns the old "refresh_token_expires_at" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldRefreshTokenExpiresAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRefreshTokenExpiresAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRefreshTokenExpiresAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRefreshTokenExpiresAt: %w", err)
+	}
+	return oldValue.RefreshTokenExpiresAt, nil
+}
+
+// ClearRefreshTokenExpiresAt clears the value of the "refresh_token_expires_at" field.
+func (m *UserGitHubOAuthMutation) ClearRefreshTokenExpiresAt() {
+	m.refresh_token_expires_at = nil
+	m.clearedFields[usergithuboauth.FieldRefreshTokenExpiresAt] = struct{}{}
+}
+
+// RefreshTokenExpiresAtCleared returns if the "refresh_token_expires_at" field was cleared in this mutation.
+func (m *UserGitHubOAuthMutation) RefreshTokenExpiresAtCleared() bool {
+	_, ok := m.clearedFields[usergithuboauth.FieldRefreshTokenExpiresAt]
+	return ok
+}
+
+// ResetRefreshTokenExpiresAt resets all changes to the "refresh_token_expires_at" field.
+func (m *UserGitHubOAuthMutation) ResetRefreshTokenExpiresAt() {
+	m.refresh_token_expires_at = nil
+	delete(m.clearedFields, usergithuboauth.FieldRefreshTokenExpiresAt)
+}
+
+// SetConnectedAt sets the "connected_at" field.
+func (m *UserGitHubOAuthMutation) SetConnectedAt(t time.Time) {
+	m.connected_at = &t
+}
+
+// ConnectedAt returns the value of the "connected_at" field in the mutation.
+func (m *UserGitHubOAuthMutation) ConnectedAt() (r time.Time, exists bool) {
+	v := m.connected_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldConnectedAt returns the old "connected_at" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldConnectedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldConnectedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldConnectedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldConnectedAt: %w", err)
+	}
+	return oldValue.ConnectedAt, nil
+}
+
+// ClearConnectedAt clears the value of the "connected_at" field.
+func (m *UserGitHubOAuthMutation) ClearConnectedAt() {
+	m.connected_at = nil
+	m.clearedFields[usergithuboauth.FieldConnectedAt] = struct{}{}
+}
+
+// ConnectedAtCleared returns if the "connected_at" field was cleared in this mutation.
+func (m *UserGitHubOAuthMutation) ConnectedAtCleared() bool {
+	_, ok := m.clearedFields[usergithuboauth.FieldConnectedAt]
+	return ok
+}
+
+// ResetConnectedAt resets all changes to the "connected_at" field.
+func (m *UserGitHubOAuthMutation) ResetConnectedAt() {
+	m.connected_at = nil
+	delete(m.clearedFields, usergithuboauth.FieldConnectedAt)
+}
+
+// SetLastRefreshedAt sets the "last_refreshed_at" field.
+func (m *UserGitHubOAuthMutation) SetLastRefreshedAt(t time.Time) {
+	m.last_refreshed_at = &t
+}
+
+// LastRefreshedAt returns the value of the "last_refreshed_at" field in the mutation.
+func (m *UserGitHubOAuthMutation) LastRefreshedAt() (r time.Time, exists bool) {
+	v := m.last_refreshed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldLastRefreshedAt returns the old "last_refreshed_at" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldLastRefreshedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldLastRefreshedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldLastRefreshedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldLastRefreshedAt: %w", err)
+	}
+	return oldValue.LastRefreshedAt, nil
+}
+
+// ClearLastRefreshedAt clears the value of the "last_refreshed_at" field.
+func (m *UserGitHubOAuthMutation) ClearLastRefreshedAt() {
+	m.last_refreshed_at = nil
+	m.clearedFields[usergithuboauth.FieldLastRefreshedAt] = struct{}{}
+}
+
+// LastRefreshedAtCleared returns if the "last_refreshed_at" field was cleared in this mutation.
+func (m *UserGitHubOAuthMutation) LastRefreshedAtCleared() bool {
+	_, ok := m.clearedFields[usergithuboauth.FieldLastRefreshedAt]
+	return ok
+}
+
+// ResetLastRefreshedAt resets all changes to the "last_refreshed_at" field.
+func (m *UserGitHubOAuthMutation) ResetLastRefreshedAt() {
+	m.last_refreshed_at = nil
+	delete(m.clearedFields, usergithuboauth.FieldLastRefreshedAt)
+}
+
+// SetRefreshAttemptStartedAt sets the "refresh_attempt_started_at" field.
+func (m *UserGitHubOAuthMutation) SetRefreshAttemptStartedAt(t time.Time) {
+	m.refresh_attempt_started_at = &t
+}
+
+// RefreshAttemptStartedAt returns the value of the "refresh_attempt_started_at" field in the mutation.
+func (m *UserGitHubOAuthMutation) RefreshAttemptStartedAt() (r time.Time, exists bool) {
+	v := m.refresh_attempt_started_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldRefreshAttemptStartedAt returns the old "refresh_attempt_started_at" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldRefreshAttemptStartedAt(ctx context.Context) (v *time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldRefreshAttemptStartedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldRefreshAttemptStartedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldRefreshAttemptStartedAt: %w", err)
+	}
+	return oldValue.RefreshAttemptStartedAt, nil
+}
+
+// ClearRefreshAttemptStartedAt clears the value of the "refresh_attempt_started_at" field.
+func (m *UserGitHubOAuthMutation) ClearRefreshAttemptStartedAt() {
+	m.refresh_attempt_started_at = nil
+	m.clearedFields[usergithuboauth.FieldRefreshAttemptStartedAt] = struct{}{}
+}
+
+// RefreshAttemptStartedAtCleared returns if the "refresh_attempt_started_at" field was cleared in this mutation.
+func (m *UserGitHubOAuthMutation) RefreshAttemptStartedAtCleared() bool {
+	_, ok := m.clearedFields[usergithuboauth.FieldRefreshAttemptStartedAt]
+	return ok
+}
+
+// ResetRefreshAttemptStartedAt resets all changes to the "refresh_attempt_started_at" field.
+func (m *UserGitHubOAuthMutation) ResetRefreshAttemptStartedAt() {
+	m.refresh_attempt_started_at = nil
+	delete(m.clearedFields, usergithuboauth.FieldRefreshAttemptStartedAt)
+}
+
+// SetStatusChangedAt sets the "status_changed_at" field.
+func (m *UserGitHubOAuthMutation) SetStatusChangedAt(t time.Time) {
+	m.status_changed_at = &t
+}
+
+// StatusChangedAt returns the value of the "status_changed_at" field in the mutation.
+func (m *UserGitHubOAuthMutation) StatusChangedAt() (r time.Time, exists bool) {
+	v := m.status_changed_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldStatusChangedAt returns the old "status_changed_at" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldStatusChangedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldStatusChangedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldStatusChangedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldStatusChangedAt: %w", err)
+	}
+	return oldValue.StatusChangedAt, nil
+}
+
+// ResetStatusChangedAt resets all changes to the "status_changed_at" field.
+func (m *UserGitHubOAuthMutation) ResetStatusChangedAt() {
+	m.status_changed_at = nil
+}
+
+// SetCreatedAt sets the "created_at" field.
+func (m *UserGitHubOAuthMutation) SetCreatedAt(t time.Time) {
+	m.created_at = &t
+}
+
+// CreatedAt returns the value of the "created_at" field in the mutation.
+func (m *UserGitHubOAuthMutation) CreatedAt() (r time.Time, exists bool) {
+	v := m.created_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldCreatedAt returns the old "created_at" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldCreatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldCreatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldCreatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldCreatedAt: %w", err)
+	}
+	return oldValue.CreatedAt, nil
+}
+
+// ResetCreatedAt resets all changes to the "created_at" field.
+func (m *UserGitHubOAuthMutation) ResetCreatedAt() {
+	m.created_at = nil
+}
+
+// SetUpdatedAt sets the "updated_at" field.
+func (m *UserGitHubOAuthMutation) SetUpdatedAt(t time.Time) {
+	m.updated_at = &t
+}
+
+// UpdatedAt returns the value of the "updated_at" field in the mutation.
+func (m *UserGitHubOAuthMutation) UpdatedAt() (r time.Time, exists bool) {
+	v := m.updated_at
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldUpdatedAt returns the old "updated_at" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldUpdatedAt(ctx context.Context) (v time.Time, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldUpdatedAt is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldUpdatedAt requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldUpdatedAt: %w", err)
+	}
+	return oldValue.UpdatedAt, nil
+}
+
+// ResetUpdatedAt resets all changes to the "updated_at" field.
+func (m *UserGitHubOAuthMutation) ResetUpdatedAt() {
+	m.updated_at = nil
+}
+
+// ClearUser clears the "user" edge to the User entity.
+func (m *UserGitHubOAuthMutation) ClearUser() {
+	m.cleareduser = true
+	m.clearedFields[usergithuboauth.FieldUserID] = struct{}{}
+}
+
+// UserCleared reports if the "user" edge to the User entity was cleared.
+func (m *UserGitHubOAuthMutation) UserCleared() bool {
+	return m.cleareduser
+}
+
+// UserIDs returns the "user" edge IDs in the mutation.
+// Note that IDs always returns len(IDs) <= 1 for unique edges, and you should use
+// UserID instead. It exists only for internal usage by the builders.
+func (m *UserGitHubOAuthMutation) UserIDs() (ids []uuid.UUID) {
+	if id := m.user; id != nil {
+		ids = append(ids, *id)
+	}
+	return
+}
+
+// ResetUser resets all changes to the "user" edge.
+func (m *UserGitHubOAuthMutation) ResetUser() {
+	m.user = nil
+	m.cleareduser = false
+}
+
+// Where appends a list predicates to the UserGitHubOAuthMutation builder.
+func (m *UserGitHubOAuthMutation) Where(ps ...predicate.UserGitHubOAuth) {
+	m.predicates = append(m.predicates, ps...)
+}
+
+// WhereP appends storage-level predicates to the UserGitHubOAuthMutation builder. Using this method,
+// users can use type-assertion to append predicates that do not depend on any generated package.
+func (m *UserGitHubOAuthMutation) WhereP(ps ...func(*sql.Selector)) {
+	p := make([]predicate.UserGitHubOAuth, len(ps))
+	for i := range ps {
+		p[i] = ps[i]
+	}
+	m.Where(p...)
+}
+
+// Op returns the operation name.
+func (m *UserGitHubOAuthMutation) Op() Op {
+	return m.op
+}
+
+// SetOp allows setting the mutation operation.
+func (m *UserGitHubOAuthMutation) SetOp(op Op) {
+	m.op = op
+}
+
+// Type returns the node type of this mutation (UserGitHubOAuth).
+func (m *UserGitHubOAuthMutation) Type() string {
+	return m.typ
+}
+
+// Fields returns all fields that were changed during this mutation. Note that in
+// order to get all numeric fields that were incremented/decremented, call
+// AddedFields().
+func (m *UserGitHubOAuthMutation) Fields() []string {
+	fields := make([]string, 0, 18)
+	if m.user != nil {
+		fields = append(fields, usergithuboauth.FieldUserID)
+	}
+	if m.status != nil {
+		fields = append(fields, usergithuboauth.FieldStatus)
+	}
+	if m.status_reason != nil {
+		fields = append(fields, usergithuboauth.FieldStatusReason)
+	}
+	if m.generation != nil {
+		fields = append(fields, usergithuboauth.FieldGeneration)
+	}
+	if m.github_user_id != nil {
+		fields = append(fields, usergithuboauth.FieldGithubUserID)
+	}
+	if m.github_login != nil {
+		fields = append(fields, usergithuboauth.FieldGithubLogin)
+	}
+	if m.display_name != nil {
+		fields = append(fields, usergithuboauth.FieldDisplayName)
+	}
+	if m.noreply_email != nil {
+		fields = append(fields, usergithuboauth.FieldNoreplyEmail)
+	}
+	if m.access_token_enc != nil {
+		fields = append(fields, usergithuboauth.FieldAccessTokenEnc)
+	}
+	if m.refresh_token_enc != nil {
+		fields = append(fields, usergithuboauth.FieldRefreshTokenEnc)
+	}
+	if m.access_token_expires_at != nil {
+		fields = append(fields, usergithuboauth.FieldAccessTokenExpiresAt)
+	}
+	if m.refresh_token_expires_at != nil {
+		fields = append(fields, usergithuboauth.FieldRefreshTokenExpiresAt)
+	}
+	if m.connected_at != nil {
+		fields = append(fields, usergithuboauth.FieldConnectedAt)
+	}
+	if m.last_refreshed_at != nil {
+		fields = append(fields, usergithuboauth.FieldLastRefreshedAt)
+	}
+	if m.refresh_attempt_started_at != nil {
+		fields = append(fields, usergithuboauth.FieldRefreshAttemptStartedAt)
+	}
+	if m.status_changed_at != nil {
+		fields = append(fields, usergithuboauth.FieldStatusChangedAt)
+	}
+	if m.created_at != nil {
+		fields = append(fields, usergithuboauth.FieldCreatedAt)
+	}
+	if m.updated_at != nil {
+		fields = append(fields, usergithuboauth.FieldUpdatedAt)
+	}
+	return fields
+}
+
+// Field returns the value of a field with the given name. The second boolean
+// return value indicates that this field was not set, or was not defined in the
+// schema.
+func (m *UserGitHubOAuthMutation) Field(name string) (ent.Value, bool) {
+	switch name {
+	case usergithuboauth.FieldUserID:
+		return m.UserID()
+	case usergithuboauth.FieldStatus:
+		return m.Status()
+	case usergithuboauth.FieldStatusReason:
+		return m.StatusReason()
+	case usergithuboauth.FieldGeneration:
+		return m.Generation()
+	case usergithuboauth.FieldGithubUserID:
+		return m.GithubUserID()
+	case usergithuboauth.FieldGithubLogin:
+		return m.GithubLogin()
+	case usergithuboauth.FieldDisplayName:
+		return m.DisplayName()
+	case usergithuboauth.FieldNoreplyEmail:
+		return m.NoreplyEmail()
+	case usergithuboauth.FieldAccessTokenEnc:
+		return m.AccessTokenEnc()
+	case usergithuboauth.FieldRefreshTokenEnc:
+		return m.RefreshTokenEnc()
+	case usergithuboauth.FieldAccessTokenExpiresAt:
+		return m.AccessTokenExpiresAt()
+	case usergithuboauth.FieldRefreshTokenExpiresAt:
+		return m.RefreshTokenExpiresAt()
+	case usergithuboauth.FieldConnectedAt:
+		return m.ConnectedAt()
+	case usergithuboauth.FieldLastRefreshedAt:
+		return m.LastRefreshedAt()
+	case usergithuboauth.FieldRefreshAttemptStartedAt:
+		return m.RefreshAttemptStartedAt()
+	case usergithuboauth.FieldStatusChangedAt:
+		return m.StatusChangedAt()
+	case usergithuboauth.FieldCreatedAt:
+		return m.CreatedAt()
+	case usergithuboauth.FieldUpdatedAt:
+		return m.UpdatedAt()
+	}
+	return nil, false
+}
+
+// OldField returns the old value of the field from the database. An error is
+// returned if the mutation operation is not UpdateOne, or the query to the
+// database failed.
+func (m *UserGitHubOAuthMutation) OldField(ctx context.Context, name string) (ent.Value, error) {
+	switch name {
+	case usergithuboauth.FieldUserID:
+		return m.OldUserID(ctx)
+	case usergithuboauth.FieldStatus:
+		return m.OldStatus(ctx)
+	case usergithuboauth.FieldStatusReason:
+		return m.OldStatusReason(ctx)
+	case usergithuboauth.FieldGeneration:
+		return m.OldGeneration(ctx)
+	case usergithuboauth.FieldGithubUserID:
+		return m.OldGithubUserID(ctx)
+	case usergithuboauth.FieldGithubLogin:
+		return m.OldGithubLogin(ctx)
+	case usergithuboauth.FieldDisplayName:
+		return m.OldDisplayName(ctx)
+	case usergithuboauth.FieldNoreplyEmail:
+		return m.OldNoreplyEmail(ctx)
+	case usergithuboauth.FieldAccessTokenEnc:
+		return m.OldAccessTokenEnc(ctx)
+	case usergithuboauth.FieldRefreshTokenEnc:
+		return m.OldRefreshTokenEnc(ctx)
+	case usergithuboauth.FieldAccessTokenExpiresAt:
+		return m.OldAccessTokenExpiresAt(ctx)
+	case usergithuboauth.FieldRefreshTokenExpiresAt:
+		return m.OldRefreshTokenExpiresAt(ctx)
+	case usergithuboauth.FieldConnectedAt:
+		return m.OldConnectedAt(ctx)
+	case usergithuboauth.FieldLastRefreshedAt:
+		return m.OldLastRefreshedAt(ctx)
+	case usergithuboauth.FieldRefreshAttemptStartedAt:
+		return m.OldRefreshAttemptStartedAt(ctx)
+	case usergithuboauth.FieldStatusChangedAt:
+		return m.OldStatusChangedAt(ctx)
+	case usergithuboauth.FieldCreatedAt:
+		return m.OldCreatedAt(ctx)
+	case usergithuboauth.FieldUpdatedAt:
+		return m.OldUpdatedAt(ctx)
+	}
+	return nil, fmt.Errorf("unknown UserGitHubOAuth field %s", name)
+}
+
+// SetField sets the value of a field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *UserGitHubOAuthMutation) SetField(name string, value ent.Value) error {
+	switch name {
+	case usergithuboauth.FieldUserID:
+		v, ok := value.(uuid.UUID)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUserID(v)
+		return nil
+	case usergithuboauth.FieldStatus:
+		v, ok := value.(usergithuboauth.Status)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatus(v)
+		return nil
+	case usergithuboauth.FieldStatusReason:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatusReason(v)
+		return nil
+	case usergithuboauth.FieldGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGeneration(v)
+		return nil
+	case usergithuboauth.FieldGithubUserID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGithubUserID(v)
+		return nil
+	case usergithuboauth.FieldGithubLogin:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetGithubLogin(v)
+		return nil
+	case usergithuboauth.FieldDisplayName:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetDisplayName(v)
+		return nil
+	case usergithuboauth.FieldNoreplyEmail:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetNoreplyEmail(v)
+		return nil
+	case usergithuboauth.FieldAccessTokenEnc:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAccessTokenEnc(v)
+		return nil
+	case usergithuboauth.FieldRefreshTokenEnc:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRefreshTokenEnc(v)
+		return nil
+	case usergithuboauth.FieldAccessTokenExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetAccessTokenExpiresAt(v)
+		return nil
+	case usergithuboauth.FieldRefreshTokenExpiresAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRefreshTokenExpiresAt(v)
+		return nil
+	case usergithuboauth.FieldConnectedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetConnectedAt(v)
+		return nil
+	case usergithuboauth.FieldLastRefreshedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetLastRefreshedAt(v)
+		return nil
+	case usergithuboauth.FieldRefreshAttemptStartedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetRefreshAttemptStartedAt(v)
+		return nil
+	case usergithuboauth.FieldStatusChangedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetStatusChangedAt(v)
+		return nil
+	case usergithuboauth.FieldCreatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetCreatedAt(v)
+		return nil
+	case usergithuboauth.FieldUpdatedAt:
+		v, ok := value.(time.Time)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetUpdatedAt(v)
+		return nil
+	}
+	return fmt.Errorf("unknown UserGitHubOAuth field %s", name)
+}
+
+// AddedFields returns all numeric fields that were incremented/decremented during
+// this mutation.
+func (m *UserGitHubOAuthMutation) AddedFields() []string {
+	var fields []string
+	if m.addgeneration != nil {
+		fields = append(fields, usergithuboauth.FieldGeneration)
+	}
+	if m.addgithub_user_id != nil {
+		fields = append(fields, usergithuboauth.FieldGithubUserID)
+	}
+	return fields
+}
+
+// AddedField returns the numeric value that was incremented/decremented on a field
+// with the given name. The second boolean return value indicates that this field
+// was not set, or was not defined in the schema.
+func (m *UserGitHubOAuthMutation) AddedField(name string) (ent.Value, bool) {
+	switch name {
+	case usergithuboauth.FieldGeneration:
+		return m.AddedGeneration()
+	case usergithuboauth.FieldGithubUserID:
+		return m.AddedGithubUserID()
+	}
+	return nil, false
+}
+
+// AddField adds the value to the field with the given name. It returns an error if
+// the field is not defined in the schema, or if the type mismatched the field
+// type.
+func (m *UserGitHubOAuthMutation) AddField(name string, value ent.Value) error {
+	switch name {
+	case usergithuboauth.FieldGeneration:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddGeneration(v)
+		return nil
+	case usergithuboauth.FieldGithubUserID:
+		v, ok := value.(int64)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.AddGithubUserID(v)
+		return nil
+	}
+	return fmt.Errorf("unknown UserGitHubOAuth numeric field %s", name)
+}
+
+// ClearedFields returns all nullable fields that were cleared during this
+// mutation.
+func (m *UserGitHubOAuthMutation) ClearedFields() []string {
+	var fields []string
+	if m.FieldCleared(usergithuboauth.FieldStatusReason) {
+		fields = append(fields, usergithuboauth.FieldStatusReason)
+	}
+	if m.FieldCleared(usergithuboauth.FieldGithubUserID) {
+		fields = append(fields, usergithuboauth.FieldGithubUserID)
+	}
+	if m.FieldCleared(usergithuboauth.FieldGithubLogin) {
+		fields = append(fields, usergithuboauth.FieldGithubLogin)
+	}
+	if m.FieldCleared(usergithuboauth.FieldDisplayName) {
+		fields = append(fields, usergithuboauth.FieldDisplayName)
+	}
+	if m.FieldCleared(usergithuboauth.FieldNoreplyEmail) {
+		fields = append(fields, usergithuboauth.FieldNoreplyEmail)
+	}
+	if m.FieldCleared(usergithuboauth.FieldAccessTokenEnc) {
+		fields = append(fields, usergithuboauth.FieldAccessTokenEnc)
+	}
+	if m.FieldCleared(usergithuboauth.FieldRefreshTokenEnc) {
+		fields = append(fields, usergithuboauth.FieldRefreshTokenEnc)
+	}
+	if m.FieldCleared(usergithuboauth.FieldAccessTokenExpiresAt) {
+		fields = append(fields, usergithuboauth.FieldAccessTokenExpiresAt)
+	}
+	if m.FieldCleared(usergithuboauth.FieldRefreshTokenExpiresAt) {
+		fields = append(fields, usergithuboauth.FieldRefreshTokenExpiresAt)
+	}
+	if m.FieldCleared(usergithuboauth.FieldConnectedAt) {
+		fields = append(fields, usergithuboauth.FieldConnectedAt)
+	}
+	if m.FieldCleared(usergithuboauth.FieldLastRefreshedAt) {
+		fields = append(fields, usergithuboauth.FieldLastRefreshedAt)
+	}
+	if m.FieldCleared(usergithuboauth.FieldRefreshAttemptStartedAt) {
+		fields = append(fields, usergithuboauth.FieldRefreshAttemptStartedAt)
+	}
+	return fields
+}
+
+// FieldCleared returns a boolean indicating if a field with the given name was
+// cleared in this mutation.
+func (m *UserGitHubOAuthMutation) FieldCleared(name string) bool {
+	_, ok := m.clearedFields[name]
+	return ok
+}
+
+// ClearField clears the value of the field with the given name. It returns an
+// error if the field is not defined in the schema.
+func (m *UserGitHubOAuthMutation) ClearField(name string) error {
+	switch name {
+	case usergithuboauth.FieldStatusReason:
+		m.ClearStatusReason()
+		return nil
+	case usergithuboauth.FieldGithubUserID:
+		m.ClearGithubUserID()
+		return nil
+	case usergithuboauth.FieldGithubLogin:
+		m.ClearGithubLogin()
+		return nil
+	case usergithuboauth.FieldDisplayName:
+		m.ClearDisplayName()
+		return nil
+	case usergithuboauth.FieldNoreplyEmail:
+		m.ClearNoreplyEmail()
+		return nil
+	case usergithuboauth.FieldAccessTokenEnc:
+		m.ClearAccessTokenEnc()
+		return nil
+	case usergithuboauth.FieldRefreshTokenEnc:
+		m.ClearRefreshTokenEnc()
+		return nil
+	case usergithuboauth.FieldAccessTokenExpiresAt:
+		m.ClearAccessTokenExpiresAt()
+		return nil
+	case usergithuboauth.FieldRefreshTokenExpiresAt:
+		m.ClearRefreshTokenExpiresAt()
+		return nil
+	case usergithuboauth.FieldConnectedAt:
+		m.ClearConnectedAt()
+		return nil
+	case usergithuboauth.FieldLastRefreshedAt:
+		m.ClearLastRefreshedAt()
+		return nil
+	case usergithuboauth.FieldRefreshAttemptStartedAt:
+		m.ClearRefreshAttemptStartedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown UserGitHubOAuth nullable field %s", name)
+}
+
+// ResetField resets all changes in the mutation for the field with the given name.
+// It returns an error if the field is not defined in the schema.
+func (m *UserGitHubOAuthMutation) ResetField(name string) error {
+	switch name {
+	case usergithuboauth.FieldUserID:
+		m.ResetUserID()
+		return nil
+	case usergithuboauth.FieldStatus:
+		m.ResetStatus()
+		return nil
+	case usergithuboauth.FieldStatusReason:
+		m.ResetStatusReason()
+		return nil
+	case usergithuboauth.FieldGeneration:
+		m.ResetGeneration()
+		return nil
+	case usergithuboauth.FieldGithubUserID:
+		m.ResetGithubUserID()
+		return nil
+	case usergithuboauth.FieldGithubLogin:
+		m.ResetGithubLogin()
+		return nil
+	case usergithuboauth.FieldDisplayName:
+		m.ResetDisplayName()
+		return nil
+	case usergithuboauth.FieldNoreplyEmail:
+		m.ResetNoreplyEmail()
+		return nil
+	case usergithuboauth.FieldAccessTokenEnc:
+		m.ResetAccessTokenEnc()
+		return nil
+	case usergithuboauth.FieldRefreshTokenEnc:
+		m.ResetRefreshTokenEnc()
+		return nil
+	case usergithuboauth.FieldAccessTokenExpiresAt:
+		m.ResetAccessTokenExpiresAt()
+		return nil
+	case usergithuboauth.FieldRefreshTokenExpiresAt:
+		m.ResetRefreshTokenExpiresAt()
+		return nil
+	case usergithuboauth.FieldConnectedAt:
+		m.ResetConnectedAt()
+		return nil
+	case usergithuboauth.FieldLastRefreshedAt:
+		m.ResetLastRefreshedAt()
+		return nil
+	case usergithuboauth.FieldRefreshAttemptStartedAt:
+		m.ResetRefreshAttemptStartedAt()
+		return nil
+	case usergithuboauth.FieldStatusChangedAt:
+		m.ResetStatusChangedAt()
+		return nil
+	case usergithuboauth.FieldCreatedAt:
+		m.ResetCreatedAt()
+		return nil
+	case usergithuboauth.FieldUpdatedAt:
+		m.ResetUpdatedAt()
+		return nil
+	}
+	return fmt.Errorf("unknown UserGitHubOAuth field %s", name)
+}
+
+// AddedEdges returns all edge names that were set/added in this mutation.
+func (m *UserGitHubOAuthMutation) AddedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.user != nil {
+		edges = append(edges, usergithuboauth.EdgeUser)
+	}
+	return edges
+}
+
+// AddedIDs returns all IDs (to other nodes) that were added for the given edge
+// name in this mutation.
+func (m *UserGitHubOAuthMutation) AddedIDs(name string) []ent.Value {
+	switch name {
+	case usergithuboauth.EdgeUser:
+		if id := m.user; id != nil {
+			return []ent.Value{*id}
+		}
+	}
+	return nil
+}
+
+// RemovedEdges returns all edge names that were removed in this mutation.
+func (m *UserGitHubOAuthMutation) RemovedEdges() []string {
+	edges := make([]string, 0, 1)
+	return edges
+}
+
+// RemovedIDs returns all IDs (to other nodes) that were removed for the edge with
+// the given name in this mutation.
+func (m *UserGitHubOAuthMutation) RemovedIDs(name string) []ent.Value {
+	return nil
+}
+
+// ClearedEdges returns all edge names that were cleared in this mutation.
+func (m *UserGitHubOAuthMutation) ClearedEdges() []string {
+	edges := make([]string, 0, 1)
+	if m.cleareduser {
+		edges = append(edges, usergithuboauth.EdgeUser)
+	}
+	return edges
+}
+
+// EdgeCleared returns a boolean which indicates if the edge with the given name
+// was cleared in this mutation.
+func (m *UserGitHubOAuthMutation) EdgeCleared(name string) bool {
+	switch name {
+	case usergithuboauth.EdgeUser:
+		return m.cleareduser
+	}
+	return false
+}
+
+// ClearEdge clears the value of the edge with the given name. It returns an error
+// if that edge is not defined in the schema.
+func (m *UserGitHubOAuthMutation) ClearEdge(name string) error {
+	switch name {
+	case usergithuboauth.EdgeUser:
+		m.ClearUser()
+		return nil
+	}
+	return fmt.Errorf("unknown UserGitHubOAuth unique edge %s", name)
+}
+
+// ResetEdge resets all changes to the edge with the given name in this mutation.
+// It returns an error if the edge is not defined in the schema.
+func (m *UserGitHubOAuthMutation) ResetEdge(name string) error {
+	switch name {
+	case usergithuboauth.EdgeUser:
+		m.ResetUser()
+		return nil
+	}
+	return fmt.Errorf("unknown UserGitHubOAuth edge %s", name)
 }
 
 // UserTerminalWorkspaceMutation represents an operation that mutates the UserTerminalWorkspace nodes in the graph.

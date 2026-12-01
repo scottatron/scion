@@ -70,6 +70,8 @@ const (
 	EdgeTerminalWorkspace = "terminal_workspace"
 	// EdgeExecContainer holds the string denoting the exec_container edge name in mutations.
 	EdgeExecContainer = "exec_container"
+	// EdgeGithubOauth holds the string denoting the github_oauth edge name in mutations.
+	EdgeGithubOauth = "github_oauth"
 	// EdgeTestIdentityLoginCode holds the string denoting the test_identity_login_code edge name in mutations.
 	EdgeTestIdentityLoginCode = "test_identity_login_code"
 	// Table holds the table name of the user in the database.
@@ -116,6 +118,13 @@ const (
 	ExecContainerInverseTable = "user_exec_containers"
 	// ExecContainerColumn is the table column denoting the exec_container relation/edge.
 	ExecContainerColumn = "user_id"
+	// GithubOauthTable is the table that holds the github_oauth relation/edge.
+	GithubOauthTable = "user_github_oauth"
+	// GithubOauthInverseTable is the table name for the UserGitHubOAuth entity.
+	// It exists in this package in order to avoid circular dependency with the "usergithuboauth" package.
+	GithubOauthInverseTable = "user_github_oauth"
+	// GithubOauthColumn is the table column denoting the github_oauth relation/edge.
+	GithubOauthColumn = "user_id"
 	// TestIdentityLoginCodeTable is the table that holds the test_identity_login_code relation/edge.
 	TestIdentityLoginCodeTable = "test_identity_login_codes"
 	// TestIdentityLoginCodeInverseTable is the table name for the TestIdentityLoginCode entity.
@@ -435,6 +444,13 @@ func ByExecContainerField(field string, opts ...sql.OrderTermOption) OrderOption
 	}
 }
 
+// ByGithubOauthField orders the results by github_oauth field.
+func ByGithubOauthField(field string, opts ...sql.OrderTermOption) OrderOption {
+	return func(s *sql.Selector) {
+		sqlgraph.OrderByNeighborTerms(s, newGithubOauthStep(), sql.OrderByField(field, opts...))
+	}
+}
+
 // ByTestIdentityLoginCodeField orders the results by test_identity_login_code field.
 func ByTestIdentityLoginCodeField(field string, opts ...sql.OrderTermOption) OrderOption {
 	return func(s *sql.Selector) {
@@ -481,6 +497,13 @@ func newExecContainerStep() *sqlgraph.Step {
 		sqlgraph.From(Table, FieldID),
 		sqlgraph.To(ExecContainerInverseTable, FieldID),
 		sqlgraph.Edge(sqlgraph.O2O, false, ExecContainerTable, ExecContainerColumn),
+	)
+}
+func newGithubOauthStep() *sqlgraph.Step {
+	return sqlgraph.NewStep(
+		sqlgraph.From(Table, FieldID),
+		sqlgraph.To(GithubOauthInverseTable, FieldID),
+		sqlgraph.Edge(sqlgraph.O2O, false, GithubOauthTable, GithubOauthColumn),
 	)
 }
 func newTestIdentityLoginCodeStep() *sqlgraph.Step {
