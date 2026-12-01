@@ -16,12 +16,17 @@ package entadapter
 
 import (
 	"context"
-	"database/sql"
+	stdsql "database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"entgo.io/ent/dialect/sql"
+	"github.com/google/uuid"
+
 	"github.com/GoogleCloudPlatform/scion/pkg/ent"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/predicate"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/usergithuboauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -90,8 +95,8 @@ func (s *UserGitHubOAuthStore) EnsureUserGitHubOAuth(ctx context.Context, userID
 	}
 	err = s.client.UserGitHubOAuth.Create().SetUserID(uid).
 		OnConflictColumns(usergithuboauth.FieldUserID).DoNothing().Exec(ctx)
-	// DoNothing reports sql.ErrNoRows through ent when the row already exists.
-	if err != nil && !ent.IsNotFound(err) && !errors.Is(err, sql.ErrNoRows) {
+	// DoNothing reports stdsql.ErrNoRows through ent when the row already exists.
+	if err != nil && !ent.IsNotFound(err) && !errors.Is(err, stdsql.ErrNoRows) {
 		return nil, fmt.Errorf("ensure user github oauth: %w", err)
 	}
 	return s.GetUserGitHubOAuth(ctx, userID)
@@ -169,4 +174,62 @@ func (s *UserGitHubOAuthStore) ListRevokingUserGitHubOAuth(ctx context.Context, 
 		out = append(out, entUserGitHubOAuthToStore(r))
 	}
 	return out, nil
+}
+
+// ScanUserGitHubOAuthPayloads implements store.UserGitHubOAuthPayloadScanner.
+func (s *UserGitHubOAuthStore) ScanUserGitHubOAuthPayloads(ctx context.Context, afterID string, limit int) ([]store.SecretPayload, error) {
+	q := s.client.UserGitHubOAuth.Query().
+		Where(usergithuboauth.Or(usergithuboauth.AccessTokenEncNotNil(), usergithuboauth.RefreshTokenEncNotNil())).
+		Order(ent.Asc(usergithuboauth.FieldUserID)).Limit(limit)
+	if afterID != "" {
+		prefix := strings.SplitN(afterID, "#", 2)[0]
+		uid, err := uuid.Parse(prefix)
+		if err != nil {
+			return nil, fmt.Errorf("%w: invalid scan cursor", store.ErrInvalidInput)
+		}
+		q.Where(predicate.UserGitHubOAuth(sql.FieldGTE(usergithuboauth.FieldUserID, uid)))
+	}
+	rows, err := q.All(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("scan user github oauth payloads: %w", err)
+	}
+	var out []store.SecretPayload
+	add := func(r *ent.UserGitHubOAuth, kind string, v *string) {
+		if v == nil || *v == "" {
+			return
+		}
+		id := r.UserID.String() + "#" + kind
+		if id <= afterID {
+			return
+		}
+		out = append(out, store.SecretPayload{ID: id, Key: kind + "_token", Scope: store.ScopeUserGitHubOAuth,
+			ScopeID: r.UserID.String(), Version: int(r.Generation), EncryptedValue: *v})
+	}
+	for _, r := range rows {
+		add(r, "access", r.AccessTokenEnc)
+		add(r, "refresh", r.RefreshTokenEnc)
+	}
+	return out, nil
+}
+
+// ReplaceUserGitHubOAuthCiphertext implements store.UserGitHubOAuthPayloadScanner.
+func (s *UserGitHubOAuthStore) ReplaceUserGitHubOAuthCiphertext(ctx context.Context, userID, kind, old, replacement string) (bool, error) {
+	uid, err := parseUUID(userID)
+	if err != nil {
+		return false, err
+	}
+	u := s.client.UserGitHubOAuth.Update().Where(usergithuboauth.UserIDEQ(uid))
+	switch kind {
+	case "access":
+		u.Where(usergithuboauth.AccessTokenEncEQ(old)).SetAccessTokenEnc(replacement)
+	case "refresh":
+		u.Where(usergithuboauth.RefreshTokenEncEQ(old)).SetRefreshTokenEnc(replacement)
+	default:
+		return false, fmt.Errorf("%w: kind %q", store.ErrInvalidInput, kind)
+	}
+	n, err := u.Save(ctx)
+	if err != nil {
+		return false, fmt.Errorf("replace user github oauth ciphertext: %w", err)
+	}
+	return n > 0, nil
 }
