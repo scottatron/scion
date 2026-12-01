@@ -107,3 +107,21 @@ type UserGitHubOAuthStore interface {
 	// status_changed_at is before olderThan.
 	ListRevokingUserGitHubOAuth(ctx context.Context, olderThan time.Time) ([]*UserGitHubOAuth, error)
 }
+
+// UserGitHubOAuthPayloadScanner exposes the sealed token columns to the
+// encryption scan/verify machinery (pkg/hub/encryption_scan.go).
+type UserGitHubOAuthPayloadScanner interface {
+	// ScanUserGitHubOAuthPayloads returns up to limit user rows' sealed
+	// tokens as payloads with ID > afterID, in ascending ID order. IDs are
+	// "<user_id>#access" and "<user_id>#refresh"; Scope is
+	// ScopeUserGitHubOAuth and ScopeID the user id. Rows without a token
+	// yield no payload.
+	ScanUserGitHubOAuthPayloads(ctx context.Context, afterID string, limit int) ([]SecretPayload, error)
+	// ReplaceUserGitHubOAuthCiphertext replaces one sealed column (kind is
+	// "access" or "refresh") iff it still holds old, leaving generation and
+	// status untouched. It reports whether a row changed.
+	ReplaceUserGitHubOAuthCiphertext(ctx context.Context, userID, kind, old, replacement string) (bool, error)
+}
+
+// ScopeUserGitHubOAuth is the SecretPayload scope of user_github_oauth tokens.
+const ScopeUserGitHubOAuth = "user_github_oauth"
