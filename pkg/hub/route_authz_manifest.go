@@ -161,6 +161,12 @@ var routeAuthzManifest = map[string]string{
 	"/api/v1/users/me/delegations":            "authenticated", // GET: caller's issued grants; session/dev credential only (requireSessionCredentialFor)
 	"/api/v1/users/me/delegations/revoke-all": "authenticated", // POST: revoke every grant the caller issued; session/dev credential only (requireSessionCredentialFor)
 
+	// ── Per-user GitHub App OAuth (broker contract §6) ────────────────────
+	"GET /api/v1/github-oauth/authorize": "authenticated", // 302 to GitHub; session/dev credential only
+	"GET /api/v1/github-oauth/callback":  "authenticated", // exchange + persist; session/dev credential only
+	"GET /api/v1/github-oauth/status":    "authenticated", // caller's own connection state, no tokens
+	"DELETE /api/v1/github-oauth":        "authenticated", // disconnect + revoke at GitHub
+
 	// ── User-scoped terminal workspace ─────────────────────────────────
 	"/api/v1/users/me/terminal-workspace": "authenticated", // GET/PUT: caller's own list; session/dev credential only (requireSessionCredentialFor)
 
