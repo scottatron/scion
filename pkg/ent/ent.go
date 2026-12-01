@@ -139,6 +139,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usergithuboauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/webhookendpoint"
 )
@@ -328,6 +329,7 @@ func checkColumn(t, c string) error {
 			userdeletion.Table:                  userdeletion.ValidColumn,
 			userdeletionagent.Table:             userdeletionagent.ValidColumn,
 			userexeccontainer.Table:             userexeccontainer.ValidColumn,
+			usergithuboauth.Table:               usergithuboauth.ValidColumn,
 			userterminalworkspace.Table:         userterminalworkspace.ValidColumn,
 			webhookendpoint.Table:               webhookendpoint.ValidColumn,
 		})

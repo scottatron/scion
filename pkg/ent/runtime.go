@@ -133,6 +133,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usergithuboauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/webhookendpoint"
 	"github.com/google/uuid"
@@ -5231,6 +5232,30 @@ func init() {
 	userexeccontainerDescID := userexeccontainerFields[0].Descriptor()
 	// userexeccontainer.DefaultID holds the default value on creation for the id field.
 	userexeccontainer.DefaultID = userexeccontainerDescID.Default.(func() uuid.UUID)
+	usergithuboauthFields := schema.UserGitHubOAuth{}.Fields()
+	_ = usergithuboauthFields
+	// usergithuboauthDescGeneration is the schema descriptor for generation field.
+	usergithuboauthDescGeneration := usergithuboauthFields[4].Descriptor()
+	// usergithuboauth.DefaultGeneration holds the default value on creation for the generation field.
+	usergithuboauth.DefaultGeneration = usergithuboauthDescGeneration.Default.(int64)
+	// usergithuboauthDescStatusChangedAt is the schema descriptor for status_changed_at field.
+	usergithuboauthDescStatusChangedAt := usergithuboauthFields[16].Descriptor()
+	// usergithuboauth.DefaultStatusChangedAt holds the default value on creation for the status_changed_at field.
+	usergithuboauth.DefaultStatusChangedAt = usergithuboauthDescStatusChangedAt.Default.(func() time.Time)
+	// usergithuboauthDescCreatedAt is the schema descriptor for created_at field.
+	usergithuboauthDescCreatedAt := usergithuboauthFields[17].Descriptor()
+	// usergithuboauth.DefaultCreatedAt holds the default value on creation for the created_at field.
+	usergithuboauth.DefaultCreatedAt = usergithuboauthDescCreatedAt.Default.(func() time.Time)
+	// usergithuboauthDescUpdatedAt is the schema descriptor for updated_at field.
+	usergithuboauthDescUpdatedAt := usergithuboauthFields[18].Descriptor()
+	// usergithuboauth.DefaultUpdatedAt holds the default value on creation for the updated_at field.
+	usergithuboauth.DefaultUpdatedAt = usergithuboauthDescUpdatedAt.Default.(func() time.Time)
+	// usergithuboauth.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.
+	usergithuboauth.UpdateDefaultUpdatedAt = usergithuboauthDescUpdatedAt.UpdateDefault.(func() time.Time)
+	// usergithuboauthDescID is the schema descriptor for id field.
+	usergithuboauthDescID := usergithuboauthFields[0].Descriptor()
+	// usergithuboauth.DefaultID holds the default value on creation for the id field.
+	usergithuboauth.DefaultID = usergithuboauthDescID.Default.(func() uuid.UUID)
 	userterminalworkspaceFields := schema.UserTerminalWorkspace{}.Fields()
 	_ = userterminalworkspaceFields
 	// userterminalworkspaceDescSchemaVersion is the schema descriptor for schema_version field.

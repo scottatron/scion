@@ -5376,6 +5376,52 @@ var (
 			},
 		},
 	}
+	// UserGithubOauthColumns holds the columns for the "user_github_oauth" table.
+	UserGithubOauthColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "status", Type: field.TypeEnum, Enums: []string{"unconnected", "connected", "revoking", "reauth_required"}, Default: "unconnected"},
+		{Name: "status_reason", Type: field.TypeString, Nullable: true},
+		{Name: "generation", Type: field.TypeInt64, Default: 0},
+		{Name: "github_user_id", Type: field.TypeInt64, Nullable: true},
+		{Name: "github_login", Type: field.TypeString, Nullable: true},
+		{Name: "display_name", Type: field.TypeString, Nullable: true},
+		{Name: "noreply_email", Type: field.TypeString, Nullable: true},
+		{Name: "access_token_enc", Type: field.TypeString, Nullable: true},
+		{Name: "refresh_token_enc", Type: field.TypeString, Nullable: true},
+		{Name: "access_token_expires_at", Type: field.TypeTime, Nullable: true},
+		{Name: "refresh_token_expires_at", Type: field.TypeTime, Nullable: true},
+		{Name: "connected_at", Type: field.TypeTime, Nullable: true},
+		{Name: "last_refreshed_at", Type: field.TypeTime, Nullable: true},
+		{Name: "refresh_attempt_started_at", Type: field.TypeTime, Nullable: true},
+		{Name: "status_changed_at", Type: field.TypeTime},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "updated_at", Type: field.TypeTime},
+		{Name: "user_id", Type: field.TypeUUID, Unique: true},
+	}
+	// UserGithubOauthTable holds the schema information for the "user_github_oauth" table.
+	UserGithubOauthTable = &schema.Table{
+		Name:       "user_github_oauth",
+		Columns:    UserGithubOauthColumns,
+		PrimaryKey: []*schema.Column{UserGithubOauthColumns[0]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "user_github_oauth_users_github_oauth",
+				Columns:    []*schema.Column{UserGithubOauthColumns[18]},
+				RefColumns: []*schema.Column{UsersColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+		},
+		Indexes: []*schema.Index{
+			{
+				Name:    "usergithuboauth_status",
+				Unique:  false,
+				Columns: []*schema.Column{UserGithubOauthColumns[1]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "status = 'revoking'",
+				},
+			},
+		},
+	}
 	// UserTerminalWorkspacesColumns holds the columns for the "user_terminal_workspaces" table.
 	UserTerminalWorkspacesColumns = []*schema.Column{
 		{Name: "id", Type: field.TypeUUID},
@@ -5614,6 +5660,7 @@ var (
 		UserDeletionsTable,
 		UserDeletionAgentsTable,
 		UserExecContainersTable,
+		UserGithubOauthTable,
 		UserTerminalWorkspacesTable,
 		WebhookEndpointsTable,
 		GroupChildGroupsTable,
@@ -5973,6 +6020,13 @@ func init() {
 	UserExecContainersTable.ForeignKeys[0].RefTable = UsersTable
 	UserExecContainersTable.Annotation = &entsql.Annotation{
 		Table: "user_exec_containers",
+	}
+	UserGithubOauthTable.ForeignKeys[0].RefTable = UsersTable
+	UserGithubOauthTable.Annotation = &entsql.Annotation{
+		Table: "user_github_oauth",
+	}
+	UserGithubOauthTable.Annotation.Checks = map[string]string{
+		"user_github_oauth_generation_check": "(generation >= 0)",
 	}
 	UserTerminalWorkspacesTable.ForeignKeys[0].RefTable = UsersTable
 	UserTerminalWorkspacesTable.Annotation = &entsql.Annotation{
