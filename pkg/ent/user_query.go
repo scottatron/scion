@@ -21,6 +21,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/testidentitylogincode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/user"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usergithuboauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/google/uuid"
 )
@@ -38,6 +39,7 @@ type UserQuery struct {
 	withExternalIdentities    *ExternalIdentityQuery
 	withTerminalWorkspace     *UserTerminalWorkspaceQuery
 	withExecContainer         *UserExecContainerQuery
+	withGithubOauth           *UserGitHubOAuthQuery
 	withTestIdentityLoginCode *TestIdentityLoginCodeQuery
 	modifiers                 []func(*sql.Selector)
 	// intermediate query (i.e. traversal path).
@@ -201,6 +203,28 @@ func (_q *UserQuery) QueryExecContainer() *UserExecContainerQuery {
 			sqlgraph.From(user.Table, user.FieldID, selector),
 			sqlgraph.To(userexeccontainer.Table, userexeccontainer.FieldID),
 			sqlgraph.Edge(sqlgraph.O2O, false, user.ExecContainerTable, user.ExecContainerColumn),
+		)
+		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
+		return fromU, nil
+	}
+	return query
+}
+
+// QueryGithubOauth chains the current query on the "github_oauth" edge.
+func (_q *UserQuery) QueryGithubOauth() *UserGitHubOAuthQuery {
+	query := (&UserGitHubOAuthClient{config: _q.config}).Query()
+	query.path = func(ctx context.Context) (fromU *sql.Selector, err error) {
+		if err := _q.prepareQuery(ctx); err != nil {
+			return nil, err
+		}
+		selector := _q.sqlQuery(ctx)
+		if err := selector.Err(); err != nil {
+			return nil, err
+		}
+		step := sqlgraph.NewStep(
+			sqlgraph.From(user.Table, user.FieldID, selector),
+			sqlgraph.To(usergithuboauth.Table, usergithuboauth.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, false, user.GithubOauthTable, user.GithubOauthColumn),
 		)
 		fromU = sqlgraph.SetNeighbors(_q.driver.Dialect(), step)
 		return fromU, nil
@@ -428,6 +452,7 @@ func (_q *UserQuery) Clone() *UserQuery {
 		withExternalIdentities:    _q.withExternalIdentities.Clone(),
 		withTerminalWorkspace:     _q.withTerminalWorkspace.Clone(),
 		withExecContainer:         _q.withExecContainer.Clone(),
+		withGithubOauth:           _q.withGithubOauth.Clone(),
 		withTestIdentityLoginCode: _q.withTestIdentityLoginCode.Clone(),
 		// clone intermediate query.
 		sql:  _q.sql.Clone(),
@@ -498,6 +523,17 @@ func (_q *UserQuery) WithExecContainer(opts ...func(*UserExecContainerQuery)) *U
 		opt(query)
 	}
 	_q.withExecContainer = query
+	return _q
+}
+
+// WithGithubOauth tells the query-builder to eager-load the nodes that are connected to
+// the "github_oauth" edge. The optional arguments are used to configure the query builder of the edge.
+func (_q *UserQuery) WithGithubOauth(opts ...func(*UserGitHubOAuthQuery)) *UserQuery {
+	query := (&UserGitHubOAuthClient{config: _q.config}).Query()
+	for _, opt := range opts {
+		opt(query)
+	}
+	_q.withGithubOauth = query
 	return _q
 }
 
@@ -590,13 +626,14 @@ func (_q *UserQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*User, e
 	var (
 		nodes       = []*User{}
 		_spec       = _q.querySpec()
-		loadedTypes = [7]bool{
+		loadedTypes = [8]bool{
 			_q.withOwnedGroups != nil,
 			_q.withMemberships != nil,
 			_q.withPolicyBindings != nil,
 			_q.withExternalIdentities != nil,
 			_q.withTerminalWorkspace != nil,
 			_q.withExecContainer != nil,
+			_q.withGithubOauth != nil,
 			_q.withTestIdentityLoginCode != nil,
 		}
 	)
@@ -658,6 +695,12 @@ func (_q *UserQuery) sqlAll(ctx context.Context, hooks ...queryHook) ([]*User, e
 	if query := _q.withExecContainer; query != nil {
 		if err := _q.loadExecContainer(ctx, query, nodes, nil,
 			func(n *User, e *UserExecContainer) { n.Edges.ExecContainer = e }); err != nil {
+			return nil, err
+		}
+	}
+	if query := _q.withGithubOauth; query != nil {
+		if err := _q.loadGithubOauth(ctx, query, nodes, nil,
+			func(n *User, e *UserGitHubOAuth) { n.Edges.GithubOauth = e }); err != nil {
 			return nil, err
 		}
 	}
@@ -838,6 +881,33 @@ func (_q *UserQuery) loadExecContainer(ctx context.Context, query *UserExecConta
 	}
 	query.Where(predicate.UserExecContainer(func(s *sql.Selector) {
 		s.Where(sql.InValues(s.C(user.ExecContainerColumn), fks...))
+	}))
+	neighbors, err := query.All(ctx)
+	if err != nil {
+		return err
+	}
+	for _, n := range neighbors {
+		fk := n.UserID
+		node, ok := nodeids[fk]
+		if !ok {
+			return fmt.Errorf(`unexpected referenced foreign-key "user_id" returned %v for node %v`, fk, n.ID)
+		}
+		assign(node, n)
+	}
+	return nil
+}
+func (_q *UserQuery) loadGithubOauth(ctx context.Context, query *UserGitHubOAuthQuery, nodes []*User, init func(*User), assign func(*User, *UserGitHubOAuth)) error {
+	fks := make([]driver.Value, 0, len(nodes))
+	nodeids := make(map[uuid.UUID]*User)
+	for i := range nodes {
+		fks = append(fks, nodes[i].ID)
+		nodeids[nodes[i].ID] = nodes[i]
+	}
+	if len(query.ctx.Fields) > 0 {
+		query.ctx.AppendFieldOnce(usergithuboauth.FieldUserID)
+	}
+	query.Where(predicate.UserGitHubOAuth(func(s *sql.Selector) {
+		s.Where(sql.InValues(s.C(user.GithubOauthColumn), fks...))
 	}))
 	neighbors, err := query.All(ctx)
 	if err != nil {

@@ -268,6 +268,8 @@ type Tx struct {
 	UserDeletionAgent *UserDeletionAgentClient
 	// UserExecContainer is the client for interacting with the UserExecContainer builders.
 	UserExecContainer *UserExecContainerClient
+	// UserGitHubOAuth is the client for interacting with the UserGitHubOAuth builders.
+	UserGitHubOAuth *UserGitHubOAuthClient
 	// UserTerminalWorkspace is the client for interacting with the UserTerminalWorkspace builders.
 	UserTerminalWorkspace *UserTerminalWorkspaceClient
 	// WebhookEndpoint is the client for interacting with the WebhookEndpoint builders.
@@ -531,6 +533,7 @@ func (tx *Tx) init() {
 	tx.UserDeletion = NewUserDeletionClient(tx.config)
 	tx.UserDeletionAgent = NewUserDeletionAgentClient(tx.config)
 	tx.UserExecContainer = NewUserExecContainerClient(tx.config)
+	tx.UserGitHubOAuth = NewUserGitHubOAuthClient(tx.config)
 	tx.UserTerminalWorkspace = NewUserTerminalWorkspaceClient(tx.config)
 	tx.WebhookEndpoint = NewWebhookEndpointClient(tx.config)
 }

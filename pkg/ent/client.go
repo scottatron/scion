@@ -144,6 +144,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usergithuboauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/webhookendpoint"
 )
@@ -409,6 +410,8 @@ type Client struct {
 	UserDeletionAgent *UserDeletionAgentClient
 	// UserExecContainer is the client for interacting with the UserExecContainer builders.
 	UserExecContainer *UserExecContainerClient
+	// UserGitHubOAuth is the client for interacting with the UserGitHubOAuth builders.
+	UserGitHubOAuth *UserGitHubOAuthClient
 	// UserTerminalWorkspace is the client for interacting with the UserTerminalWorkspace builders.
 	UserTerminalWorkspace *UserTerminalWorkspaceClient
 	// WebhookEndpoint is the client for interacting with the WebhookEndpoint builders.
@@ -552,6 +555,7 @@ func (c *Client) init() {
 	c.UserDeletion = NewUserDeletionClient(c.config)
 	c.UserDeletionAgent = NewUserDeletionAgentClient(c.config)
 	c.UserExecContainer = NewUserExecContainerClient(c.config)
+	c.UserGitHubOAuth = NewUserGitHubOAuthClient(c.config)
 	c.UserTerminalWorkspace = NewUserTerminalWorkspaceClient(c.config)
 	c.WebhookEndpoint = NewWebhookEndpointClient(c.config)
 }
@@ -774,6 +778,7 @@ func (c *Client) Tx(ctx context.Context) (*Tx, error) {
 		UserDeletion:                  NewUserDeletionClient(cfg),
 		UserDeletionAgent:             NewUserDeletionAgentClient(cfg),
 		UserExecContainer:             NewUserExecContainerClient(cfg),
+		UserGitHubOAuth:               NewUserGitHubOAuthClient(cfg),
 		UserTerminalWorkspace:         NewUserTerminalWorkspaceClient(cfg),
 		WebhookEndpoint:               NewWebhookEndpointClient(cfg),
 	}, nil
@@ -923,6 +928,7 @@ func (c *Client) BeginTx(ctx context.Context, opts *sql.TxOptions) (*Tx, error) 
 		UserDeletion:                  NewUserDeletionClient(cfg),
 		UserDeletionAgent:             NewUserDeletionAgentClient(cfg),
 		UserExecContainer:             NewUserExecContainerClient(cfg),
+		UserGitHubOAuth:               NewUserGitHubOAuthClient(cfg),
 		UserTerminalWorkspace:         NewUserTerminalWorkspaceClient(cfg),
 		WebhookEndpoint:               NewWebhookEndpointClient(cfg),
 	}, nil
@@ -988,7 +994,7 @@ func (c *Client) Use(hooks ...Hook) {
 		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
 		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
 		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
-		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer, c.UserGitHubOAuth,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Use(hooks...)
@@ -1033,7 +1039,7 @@ func (c *Client) Intercept(interceptors ...Interceptor) {
 		c.UploadSession, c.UsageBudgetState, c.UsageEvent, c.UsageGroupBudgetSeed,
 		c.UsageGroupRollupDaily, c.UsageReservation, c.UsageRollupDaily,
 		c.UsageRollupHourly, c.UsageScopeCounterDaily, c.User, c.UserAccessToken,
-		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer,
+		c.UserDeletion, c.UserDeletionAgent, c.UserExecContainer, c.UserGitHubOAuth,
 		c.UserTerminalWorkspace, c.WebhookEndpoint,
 	} {
 		n.Intercept(interceptors...)
@@ -1299,6 +1305,8 @@ func (c *Client) Mutate(ctx context.Context, m Mutation) (Value, error) {
 		return c.UserDeletionAgent.mutate(ctx, m)
 	case *UserExecContainerMutation:
 		return c.UserExecContainer.mutate(ctx, m)
+	case *UserGitHubOAuthMutation:
+		return c.UserGitHubOAuth.mutate(ctx, m)
 	case *UserTerminalWorkspaceMutation:
 		return c.UserTerminalWorkspace.mutate(ctx, m)
 	case *WebhookEndpointMutation:
@@ -18559,6 +18567,22 @@ func (c *UserClient) QueryExecContainer(_m *User) *UserExecContainerQuery {
 	return query
 }
 
+// QueryGithubOauth queries the github_oauth edge of a User.
+func (c *UserClient) QueryGithubOauth(_m *User) *UserGitHubOAuthQuery {
+	query := (&UserGitHubOAuthClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(user.Table, user.FieldID, id),
+			sqlgraph.To(usergithuboauth.Table, usergithuboauth.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, false, user.GithubOauthTable, user.GithubOauthColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
 // QueryTestIdentityLoginCode queries the test_identity_login_code edge of a User.
 func (c *UserClient) QueryTestIdentityLoginCode(_m *User) *TestIdentityLoginCodeQuery {
 	query := (&TestIdentityLoginCodeClient{config: c.config}).Query()
@@ -19180,6 +19204,155 @@ func (c *UserExecContainerClient) mutate(ctx context.Context, m *UserExecContain
 	}
 }
 
+// UserGitHubOAuthClient is a client for the UserGitHubOAuth schema.
+type UserGitHubOAuthClient struct {
+	config
+}
+
+// NewUserGitHubOAuthClient returns a client for the UserGitHubOAuth from the given config.
+func NewUserGitHubOAuthClient(c config) *UserGitHubOAuthClient {
+	return &UserGitHubOAuthClient{config: c}
+}
+
+// Use adds a list of mutation hooks to the hooks stack.
+// A call to `Use(f, g, h)` equals to `usergithuboauth.Hooks(f(g(h())))`.
+func (c *UserGitHubOAuthClient) Use(hooks ...Hook) {
+	c.hooks.UserGitHubOAuth = append(c.hooks.UserGitHubOAuth, hooks...)
+}
+
+// Intercept adds a list of query interceptors to the interceptors stack.
+// A call to `Intercept(f, g, h)` equals to `usergithuboauth.Intercept(f(g(h())))`.
+func (c *UserGitHubOAuthClient) Intercept(interceptors ...Interceptor) {
+	c.inters.UserGitHubOAuth = append(c.inters.UserGitHubOAuth, interceptors...)
+}
+
+// Create returns a builder for creating a UserGitHubOAuth entity.
+func (c *UserGitHubOAuthClient) Create() *UserGitHubOAuthCreate {
+	mutation := newUserGitHubOAuthMutation(c.config, OpCreate)
+	return &UserGitHubOAuthCreate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// CreateBulk returns a builder for creating a bulk of UserGitHubOAuth entities.
+func (c *UserGitHubOAuthClient) CreateBulk(builders ...*UserGitHubOAuthCreate) *UserGitHubOAuthCreateBulk {
+	return &UserGitHubOAuthCreateBulk{config: c.config, builders: builders}
+}
+
+// MapCreateBulk creates a bulk creation builder from the given slice. For each item in the slice, the function creates
+// a builder and applies setFunc on it.
+func (c *UserGitHubOAuthClient) MapCreateBulk(slice any, setFunc func(*UserGitHubOAuthCreate, int)) *UserGitHubOAuthCreateBulk {
+	rv := reflect.ValueOf(slice)
+	if rv.Kind() != reflect.Slice {
+		return &UserGitHubOAuthCreateBulk{err: fmt.Errorf("calling to UserGitHubOAuthClient.MapCreateBulk with wrong type %T, need slice", slice)}
+	}
+	builders := make([]*UserGitHubOAuthCreate, rv.Len())
+	for i := 0; i < rv.Len(); i++ {
+		builders[i] = c.Create()
+		setFunc(builders[i], i)
+	}
+	return &UserGitHubOAuthCreateBulk{config: c.config, builders: builders}
+}
+
+// Update returns an update builder for UserGitHubOAuth.
+func (c *UserGitHubOAuthClient) Update() *UserGitHubOAuthUpdate {
+	mutation := newUserGitHubOAuthMutation(c.config, OpUpdate)
+	return &UserGitHubOAuthUpdate{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOne returns an update builder for the given entity.
+func (c *UserGitHubOAuthClient) UpdateOne(_m *UserGitHubOAuth) *UserGitHubOAuthUpdateOne {
+	mutation := newUserGitHubOAuthMutation(c.config, OpUpdateOne, withUserGitHubOAuth(_m))
+	return &UserGitHubOAuthUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// UpdateOneID returns an update builder for the given id.
+func (c *UserGitHubOAuthClient) UpdateOneID(id uuid.UUID) *UserGitHubOAuthUpdateOne {
+	mutation := newUserGitHubOAuthMutation(c.config, OpUpdateOne, withUserGitHubOAuthID(id))
+	return &UserGitHubOAuthUpdateOne{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// Delete returns a delete builder for UserGitHubOAuth.
+func (c *UserGitHubOAuthClient) Delete() *UserGitHubOAuthDelete {
+	mutation := newUserGitHubOAuthMutation(c.config, OpDelete)
+	return &UserGitHubOAuthDelete{config: c.config, hooks: c.Hooks(), mutation: mutation}
+}
+
+// DeleteOne returns a builder for deleting the given entity.
+func (c *UserGitHubOAuthClient) DeleteOne(_m *UserGitHubOAuth) *UserGitHubOAuthDeleteOne {
+	return c.DeleteOneID(_m.ID)
+}
+
+// DeleteOneID returns a builder for deleting the given entity by its id.
+func (c *UserGitHubOAuthClient) DeleteOneID(id uuid.UUID) *UserGitHubOAuthDeleteOne {
+	builder := c.Delete().Where(usergithuboauth.ID(id))
+	builder.mutation.id = &id
+	builder.mutation.op = OpDeleteOne
+	return &UserGitHubOAuthDeleteOne{builder}
+}
+
+// Query returns a query builder for UserGitHubOAuth.
+func (c *UserGitHubOAuthClient) Query() *UserGitHubOAuthQuery {
+	return &UserGitHubOAuthQuery{
+		config: c.config,
+		ctx:    &QueryContext{Type: TypeUserGitHubOAuth},
+		inters: c.Interceptors(),
+	}
+}
+
+// Get returns a UserGitHubOAuth entity by its id.
+func (c *UserGitHubOAuthClient) Get(ctx context.Context, id uuid.UUID) (*UserGitHubOAuth, error) {
+	return c.Query().Where(usergithuboauth.ID(id)).Only(ctx)
+}
+
+// GetX is like Get, but panics if an error occurs.
+func (c *UserGitHubOAuthClient) GetX(ctx context.Context, id uuid.UUID) *UserGitHubOAuth {
+	obj, err := c.Get(ctx, id)
+	if err != nil {
+		panic(err)
+	}
+	return obj
+}
+
+// QueryUser queries the user edge of a UserGitHubOAuth.
+func (c *UserGitHubOAuthClient) QueryUser(_m *UserGitHubOAuth) *UserQuery {
+	query := (&UserClient{config: c.config}).Query()
+	query.path = func(context.Context) (fromV *sql.Selector, _ error) {
+		id := _m.ID
+		step := sqlgraph.NewStep(
+			sqlgraph.From(usergithuboauth.Table, usergithuboauth.FieldID, id),
+			sqlgraph.To(user.Table, user.FieldID),
+			sqlgraph.Edge(sqlgraph.O2O, true, usergithuboauth.UserTable, usergithuboauth.UserColumn),
+		)
+		fromV = sqlgraph.Neighbors(_m.driver.Dialect(), step)
+		return fromV, nil
+	}
+	return query
+}
+
+// Hooks returns the client hooks.
+func (c *UserGitHubOAuthClient) Hooks() []Hook {
+	return c.hooks.UserGitHubOAuth
+}
+
+// Interceptors returns the client interceptors.
+func (c *UserGitHubOAuthClient) Interceptors() []Interceptor {
+	return c.inters.UserGitHubOAuth
+}
+
+func (c *UserGitHubOAuthClient) mutate(ctx context.Context, m *UserGitHubOAuthMutation) (Value, error) {
+	switch m.Op() {
+	case OpCreate:
+		return (&UserGitHubOAuthCreate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdate:
+		return (&UserGitHubOAuthUpdate{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpUpdateOne:
+		return (&UserGitHubOAuthUpdateOne{config: c.config, hooks: c.Hooks(), mutation: m}).Save(ctx)
+	case OpDelete, OpDeleteOne:
+		return (&UserGitHubOAuthDelete{config: c.config, hooks: c.Hooks(), mutation: m}).Exec(ctx)
+	default:
+		return nil, fmt.Errorf("ent: unknown UserGitHubOAuth mutation op: %q", m.Op())
+	}
+}
+
 // UserTerminalWorkspaceClient is a client for the UserTerminalWorkspace schema.
 type UserTerminalWorkspaceClient struct {
 	config
@@ -19495,7 +19668,8 @@ type (
 		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
 		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
 		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
-		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Hook
+		UserExecContainer, UserGitHubOAuth, UserTerminalWorkspace,
+		WebhookEndpoint []ent.Hook
 	}
 	inters struct {
 		AccessConstraint, AccessConstraintHistory, AccessPolicy, Agent, AgentCredential,
@@ -19528,6 +19702,7 @@ type (
 		UploadSession, UsageBudgetState, UsageEvent, UsageGroupBudgetSeed,
 		UsageGroupRollupDaily, UsageReservation, UsageRollupDaily, UsageRollupHourly,
 		UsageScopeCounterDaily, User, UserAccessToken, UserDeletion, UserDeletionAgent,
-		UserExecContainer, UserTerminalWorkspace, WebhookEndpoint []ent.Interceptor
+		UserExecContainer, UserGitHubOAuth, UserTerminalWorkspace,
+		WebhookEndpoint []ent.Interceptor
 	}
 )

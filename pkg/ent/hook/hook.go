@@ -1545,6 +1545,18 @@ func (f UserExecContainerFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.
 	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.UserExecContainerMutation", m)
 }
 
+// The UserGitHubOAuthFunc type is an adapter to allow the use of ordinary
+// function as UserGitHubOAuth mutator.
+type UserGitHubOAuthFunc func(context.Context, *ent.UserGitHubOAuthMutation) (ent.Value, error)
+
+// Mutate calls f(ctx, m).
+func (f UserGitHubOAuthFunc) Mutate(ctx context.Context, m ent.Mutation) (ent.Value, error) {
+	if mv, ok := m.(*ent.UserGitHubOAuthMutation); ok {
+		return f(ctx, mv)
+	}
+	return nil, fmt.Errorf("unexpected mutation type %T. expect *ent.UserGitHubOAuthMutation", m)
+}
+
 // The UserTerminalWorkspaceFunc type is an adapter to allow the use of ordinary
 // function as UserTerminalWorkspace mutator.
 type UserTerminalWorkspaceFunc func(context.Context, *ent.UserTerminalWorkspaceMutation) (ent.Value, error)
