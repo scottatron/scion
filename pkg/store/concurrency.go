@@ -397,6 +397,10 @@ const (
 	// resolver validation and writes never race under READ COMMITTED.
 	LockPricingConfig AdvisoryLockKey = 0x5C10003F
 
+	// LockGitHubOAuthRevokeRetry guards the periodic sweep that retries
+	// GitHub grant revocation for user_github_oauth rows left in "revoking".
+	LockGitHubOAuthRevokeRetry AdvisoryLockKey = 0x5C100040
+
 	// LockPendingSecretOwnerWrite is the CLASS ID for the per-owner pending
 	// secret write lock: a transaction-scoped
 	// pg_advisory_xact_lock(classid, objid) with objid
@@ -483,6 +487,13 @@ const (
 	// snapshot_method under PostgreSQL READ COMMITTED. In the per-object range;
 	// not taken through AdvisoryLocker.
 	LockTrajectoryGeneration AdvisoryLockKey = 0x5C10100E
+
+	// LockGitHubUserOAuth is the CLASS ID for the per-user GitHub OAuth row
+	// lock (connect callback persist, token refresh, disconnect/revoke):
+	// pg_try_advisory_lock(classid, objid) with objid
+	// StableProjectHash(user ID), taken through AdvisoryLocker by the Hub
+	// GitHub OAuth broker. In the per-object range.
+	LockGitHubUserOAuth AdvisoryLockKey = 0x5C10100F
 )
 
 // AdvisoryLocker is implemented by backends that can take a cluster-wide
