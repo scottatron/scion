@@ -1804,6 +1804,21 @@ type GitHubAppConfig struct {
 	AppSlug               string   `json:"appSlug,omitempty" yaml:"appSlug,omitempty" koanf:"appSlug"`
 	CommandMentionAliases []string `json:"commandMentionAliases,omitempty" yaml:"commandMentionAliases,omitempty" koanf:"commandMentionAliases"`
 	ExtraReposPolicy      string   `json:"extraReposPolicy,omitempty" yaml:"extraReposPolicy,omitempty" koanf:"extraReposPolicy"`
+
+	// OAuthClientID is the GitHub App's OAuth client ID used for per-user
+	// (ghu_) authorization. Per-user OAuth is configured only when this, the
+	// client secret and AppID are all set.
+	OAuthClientID string `json:"oauthClientId,omitempty" yaml:"oauthClientId,omitempty" koanf:"oauthClientId"`
+	// OAuthClientSecretPath is a file holding the OAuth client secret. The
+	// secret is never read from the environment.
+	OAuthClientSecretPath string `json:"oauthClientSecretPath,omitempty" yaml:"oauthClientSecretPath,omitempty" koanf:"oauthClientSecretPath"`
+	// OAuthRedirectURL overrides the callback URL. Defaults to
+	// <hub public base URL>/api/v1/github-oauth/callback and must equal the
+	// GitHub App's registered Callback URL exactly.
+	OAuthRedirectURL string `json:"oauthRedirectUrl,omitempty" yaml:"oauthRedirectUrl,omitempty" koanf:"oauthRedirectUrl"`
+	// OAuthAPIBaseURL is the GitHub API base for OAuth calls. Defaults to
+	// https://api.github.com.
+	OAuthAPIBaseURL string `json:"oauthApiBaseUrl,omitempty" yaml:"oauthApiBaseUrl,omitempty" koanf:"oauthApiBaseUrl"`
 }
 
 // JiraConfig holds configuration for the Hub's Jira Cloud site integration.

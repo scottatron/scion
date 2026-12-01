@@ -3540,7 +3540,11 @@
         "installation_url": { "type": "string" },
         "app_slug": { "type": "string", "description": "Optional override for the GitHub App slug used in @mention command detection when GET /app is unavailable." },
         "command_mention_aliases": { "type": "array", "items": { "type": "string" }, "description": "Additional @mention handles (without leading @) accepted alongside the GitHub App slug for slash-command detection." },
-        "extra_repos_policy": { "type": "string", "enum": ["project_admin", "hub_admin", "off"], "description": "Who may configure extra read-only repositories on projects: project_admin (default), hub_admin, or off (disables writes and extra-read minting)." }
+        "extra_repos_policy": { "type": "string", "enum": ["project_admin", "hub_admin", "off"], "description": "Who may configure extra read-only repositories on projects: project_admin (default), hub_admin, or off (disables writes and extra-read minting)." },
+        "oauth_client_id": { "type": "string", "description": "GitHub App OAuth client ID for per-user (ghu_) authorization." },
+        "oauth_client_secret_path": { "type": "string", "description": "File containing the GitHub App OAuth client secret. Never read from the environment." },
+        "oauth_redirect_url": { "type": "string", "description": "Override for the OAuth callback URL; must equal the GitHub App's registered Callback URL. Defaults to <hub base URL>/api/v1/github-oauth/callback." },
+        "oauth_api_base_url": { "type": "string", "description": "GitHub API base URL for OAuth calls. Defaults to https://api.github.com." }
       },
       "additionalProperties": false
     },
