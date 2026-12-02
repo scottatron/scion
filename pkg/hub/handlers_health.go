@@ -754,6 +754,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		ExternalBearer  *ExternalBearerMetricsSnapshot  `json:"externalBearer,omitempty"`
 		Triggers        *TriggerMetricsSnapshot         `json:"triggers,omitempty"`
 		GitHubExtraRead *GitHubExtraReadMetricsSnapshot `json:"githubExtraRead,omitempty"`
+		GitHubOAuth     map[string]uint64               `json:"githubOAuth,omitempty"`
 	}
 
 	var combined combinedMetrics
@@ -778,8 +779,9 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	if s.githubExtraReadMetrics != nil {
 		combined.GitHubExtraRead = s.githubExtraReadMetrics.GetSnapshot()
 	}
+	combined.GitHubOAuth = githubOAuthMetricsSnapshot()
 
-	if combined.Broker == nil && combined.GCP == nil && combined.ExternalBearer == nil && combined.Triggers == nil && combined.GitHubExtraRead == nil {
+	if combined.Broker == nil && combined.GCP == nil && combined.ExternalBearer == nil && combined.Triggers == nil && combined.GitHubExtraRead == nil && combined.GitHubOAuth == nil {
 		writeJSON(w, http.StatusOK, map[string]string{
 			"status": "no_metrics",
 			"reason": "metrics not configured",
