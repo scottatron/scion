@@ -200,3 +200,47 @@ func TestUpdateGitHubApp_PersistsToFileWithoutOperationalSettings(t *testing.T) 
 		t.Errorf("expected settings.yaml to contain app_id: 999, got:\n%s", data)
 	}
 }
+
+// The admin update request has no OAuth fields, so a registration or update
+// must carry the per-user OAuth configuration through instead of erasing it
+// from the DB section and the live config.
+func TestUpdateGitHubApp_KeepsOAuthConfig(t *testing.T) {
+	tempSettingsHome(t)
+	srv, fakeStore, ops := newTestDBServer(t)
+
+	fakeStore.seed("github_app", json.RawMessage(
+		`{"app_id":111,"private_key_path":"/etc/ghapp/key.pem","oauth_client_id":"Iv1.abc","oauth_client_secret_path":"/etc/ghapp/oauth-secret","oauth_redirect_url":"https://hub.example.com/api/v1/github-oauth/callback","oauth_api_base_url":"https://ghe.example.com/api/v3"}`))
+	if _, err := ops.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	ApplySnapshot(srv, ops.Snapshot())
+	if got := srv.config.GitHubAppConfig.OAuthClientID; got != "Iv1.abc" {
+		t.Fatalf("precondition: want OAuth client id applied live from the DB, got %q", got)
+	}
+
+	rr := httptest.NewRecorder()
+	srv.handleUpdateGitHubApp(rr, adminRequest(http.MethodPut, "/api/v1/github-app", githubAppUpdateBody))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("update failed: %d %s", rr.Code, rr.Body.String())
+	}
+
+	rec, err := fakeStore.GetHubSetting(context.Background(), "github_app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got opsettings.GitHubAppSettings
+	if err := json.Unmarshal(rec.Value, &got); err != nil {
+		t.Fatal(err)
+	}
+	want := opsettings.GitHubAppSettings{OAuthClientID: "Iv1.abc", OAuthClientSecretPath: "/etc/ghapp/oauth-secret",
+		OAuthRedirectURL: "https://hub.example.com/api/v1/github-oauth/callback", OAuthAPIBaseURL: "https://ghe.example.com/api/v3"}
+	if got.OAuthClientID != want.OAuthClientID || got.OAuthClientSecretPath != want.OAuthClientSecretPath ||
+		got.OAuthRedirectURL != want.OAuthRedirectURL || got.OAuthAPIBaseURL != want.OAuthAPIBaseURL {
+		t.Errorf("DB OAuth fields after update = %+v, want %+v", got, want)
+	}
+
+	ops.refreshAndApply(context.Background(), srv)
+	if got := srv.config.GitHubAppConfig.OAuthClientID; got != "Iv1.abc" {
+		t.Errorf("live OAuth client id after snapshot apply = %q, want it kept", got)
+	}
+}
