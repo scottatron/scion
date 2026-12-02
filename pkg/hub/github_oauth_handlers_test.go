@@ -304,7 +304,7 @@ func TestGitHubOAuth_AccountMismatch(t *testing.T) {
 	parent := &store.Agent{ID: api.NewUUID(), Name: "a1", Slug: "a1", ProjectID: proj.ID, CreatedBy: e.user.ID, Phase: "running",
 		AppliedConfig: &store.AgentAppliedConfig{GitHubTokenPreference: DispatchAgentGitHubTokenUser}}
 	require.NoError(t, e.st.CreateAgent(context.Background(), parent))
-	child := &store.Agent{ID: api.NewUUID(), Name: "a2", Slug: "a2", ProjectID: proj.ID, CreatedBy: "agent:" + parent.ID, Ancestry: []string{e.user.ID, parent.ID}, Phase: "running",
+	child := &store.Agent{ID: api.NewUUID(), Name: "a2", Slug: "a2", ProjectID: proj.ID, CreatedBy: parent.ID, Ancestry: []string{e.user.ID, parent.ID}, Phase: "running",
 		AppliedConfig: &store.AgentAppliedConfig{GitHubTokenPreference: DispatchAgentGitHubTokenUser}}
 	require.NoError(t, e.st.CreateAgent(context.Background(), child))
 
