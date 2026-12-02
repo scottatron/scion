@@ -235,6 +235,10 @@ type Layer1Snapshot struct {
 	GitHubAppSlug               string
 	GitHubCommandMentionAliases []string
 	GitHubExtraReposPolicy      string
+	GitHubOAuthClientID         string
+	GitHubOAuthClientSecretPath string
+	GitHubOAuthRedirectURL      string
+	GitHubOAuthAPIBaseURL       string
 
 	// Jira Cloud (non-secret fields only)
 	JiraSiteURL         string
@@ -1605,6 +1609,10 @@ func buildSnapshotFromKoanf(k *koanf.Koanf) Layer1Snapshot {
 	snap.GitHubAppSlug = k.String("server.github_app.app_slug")
 	snap.GitHubCommandMentionAliases = k.Strings("server.github_app.command_mention_aliases")
 	snap.GitHubExtraReposPolicy = k.String("server.github_app.extra_repos_policy")
+	snap.GitHubOAuthClientID = k.String("server.github_app.oauth_client_id")
+	snap.GitHubOAuthClientSecretPath = k.String("server.github_app.oauth_client_secret_path")
+	snap.GitHubOAuthRedirectURL = k.String("server.github_app.oauth_redirect_url")
+	snap.GitHubOAuthAPIBaseURL = k.String("server.github_app.oauth_api_base_url")
 
 	// Jira Cloud
 	snap.JiraSiteURL = k.String("server.jira.site_url")
@@ -1737,6 +1745,10 @@ func BuildLayer1SnapshotFromFile(gc *config.GlobalConfig) Layer1Snapshot {
 	snap.GitHubAppSlug = gc.GitHubApp.AppSlug
 	snap.GitHubCommandMentionAliases = slices.Clone(gc.GitHubApp.CommandMentionAliases)
 	snap.GitHubExtraReposPolicy = gc.GitHubApp.ExtraReposPolicy
+	snap.GitHubOAuthClientID = gc.GitHubApp.OAuthClientID
+	snap.GitHubOAuthClientSecretPath = gc.GitHubApp.OAuthClientSecretPath
+	snap.GitHubOAuthRedirectURL = gc.GitHubApp.OAuthRedirectURL
+	snap.GitHubOAuthAPIBaseURL = gc.GitHubApp.OAuthAPIBaseURL
 
 	// Jira Cloud (non-secret)
 	snap.JiraSiteURL = gc.Jira.SiteURL
@@ -2212,6 +2224,10 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		gh.AppSlug = snap.GitHubAppSlug
 		gh.CommandMentionAliases = slices.Clone(snap.GitHubCommandMentionAliases)
 		gh.ExtraReposPolicy = snap.GitHubExtraReposPolicy
+		gh.OAuthClientID = snap.GitHubOAuthClientID
+		gh.OAuthClientSecretPath = snap.GitHubOAuthClientSecretPath
+		gh.OAuthRedirectURL = snap.GitHubOAuthRedirectURL
+		gh.OAuthAPIBaseURL = snap.GitHubOAuthAPIBaseURL
 	} else {
 		if snap.GitHubAppSlug != "" {
 			gh.AppSlug = snap.GitHubAppSlug
@@ -2221,6 +2237,18 @@ func ApplySnapshot(s *Server, snap Layer1Snapshot) map[string]interface{} {
 		}
 		if snap.GitHubExtraReposPolicy != "" {
 			gh.ExtraReposPolicy = snap.GitHubExtraReposPolicy
+		}
+		if snap.GitHubOAuthClientID != "" {
+			gh.OAuthClientID = snap.GitHubOAuthClientID
+		}
+		if snap.GitHubOAuthClientSecretPath != "" {
+			gh.OAuthClientSecretPath = snap.GitHubOAuthClientSecretPath
+		}
+		if snap.GitHubOAuthRedirectURL != "" {
+			gh.OAuthRedirectURL = snap.GitHubOAuthRedirectURL
+		}
+		if snap.GitHubOAuthAPIBaseURL != "" {
+			gh.OAuthAPIBaseURL = snap.GitHubOAuthAPIBaseURL
 		}
 	}
 	githubAppChanged := s.setGitHubAppPublicLocked(gh)

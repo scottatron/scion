@@ -329,6 +329,23 @@ func (s *Server) persistGitHubAppConfigToDB(ctx context.Context, ops *Operationa
 	if extraReposPolicy == "" {
 		extraReposPolicy = snap.GitHubExtraReposPolicy
 	}
+	// The admin update request carries no OAuth fields: keep whatever the
+	// running config or the merged snapshot holds so a registration or update
+	// never erases per-user OAuth configuration.
+	oauthClientID, oauthSecretPath, oauthRedirectURL, oauthAPIBaseURL :=
+		cfg.OAuthClientID, cfg.OAuthClientSecretPath, cfg.OAuthRedirectURL, cfg.OAuthAPIBaseURL
+	if oauthClientID == "" {
+		oauthClientID = snap.GitHubOAuthClientID
+	}
+	if oauthSecretPath == "" {
+		oauthSecretPath = snap.GitHubOAuthClientSecretPath
+	}
+	if oauthRedirectURL == "" {
+		oauthRedirectURL = snap.GitHubOAuthRedirectURL
+	}
+	if oauthAPIBaseURL == "" {
+		oauthAPIBaseURL = snap.GitHubOAuthAPIBaseURL
+	}
 
 	doc := &opsettings.GitHubAppSettings{
 		AppID:                 cfg.AppID,
@@ -339,6 +356,10 @@ func (s *Server) persistGitHubAppConfigToDB(ctx context.Context, ops *Operationa
 		AppSlug:               appSlug,
 		CommandMentionAliases: aliases,
 		ExtraReposPolicy:      extraReposPolicy,
+		OAuthClientID:         oauthClientID,
+		OAuthClientSecretPath: oauthSecretPath,
+		OAuthRedirectURL:      oauthRedirectURL,
+		OAuthAPIBaseURL:       oauthAPIBaseURL,
 	}
 
 	docBytes, err := json.Marshal(doc)
@@ -409,6 +430,16 @@ func (s *Server) persistGitHubAppConfig(cfg GitHubAppServerConfig) error {
 	}
 	if cfg.ExtraReposPolicy != "" {
 		ghApp["extra_repos_policy"] = cfg.ExtraReposPolicy
+	}
+	for k, v := range map[string]string{
+		"oauth_client_id":          cfg.OAuthClientID,
+		"oauth_client_secret_path": cfg.OAuthClientSecretPath,
+		"oauth_redirect_url":       cfg.OAuthRedirectURL,
+		"oauth_api_base_url":       cfg.OAuthAPIBaseURL,
+	} {
+		if v != "" {
+			ghApp[k] = v
+		}
 	}
 
 	if len(ghApp) > 0 {
