@@ -32,6 +32,7 @@ func TestHubAndBrokerCommandsRunOutsideProject(t *testing.T) {
 	cmds := []*cobra.Command{
 		loginCmd, hubAuthLoginCmd, hubAuthLogoutCmd,
 		hubStatusCmd, hubEnableCmd, hubDisableCmd,
+		hubGitHubConnectCmd, hubGitHubStatusCmd, hubGitHubDisconnectCmd,
 		brokerRegisterCmd, brokerDeregisterCmd, brokerStartCmd, brokerStopCmd,
 		brokerRestartCmd, brokerStatusCmd, brokerHubsCmd, brokerJoinCmd,
 		brokerConvertCmd,
