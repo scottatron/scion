@@ -231,7 +231,7 @@ func TestGitHubOAuth_CallbackRejectsBadState(t *testing.T) {
 	other := &store.User{ID: tid("other"), Email: "other@test.dev", Role: store.UserRoleMember}
 	createTestUserWithRole(t, e.st, other.ID, other.Email, store.UserRoleMember, store.SystemRoleHubMember)
 
-	key, ok := e.srv.githubOAuthCookieKey()
+	key, _, ok := e.srv.githubOAuthCookieKey()
 	require.True(t, ok)
 	expired := signOAuthState(key, githubOAuthStatePayload{State: state, Verifier: "v", UserID: e.user.ID, ReturnTo: "/", Expires: time.Now().Add(-time.Minute).Unix()})
 	foreign := signOAuthState(key, githubOAuthStatePayload{State: state, Verifier: "v", UserID: other.ID, ReturnTo: "/", Expires: time.Now().Add(time.Minute).Unix()})
@@ -367,7 +367,7 @@ func TestGitHubOAuth_DisconnectRevoke5xxIsRetriedBySweep(t *testing.T) {
 	assert.Equal(t, http.StatusConflict, arec.Code)
 	assert.Equal(t, "github_disconnect_pending", oauthErrCode(t, arec))
 	_, _ = cookie, state
-	key, _ := e.srv.githubOAuthCookieKey()
+	key, _, _ := e.srv.githubOAuthCookieKey()
 	forged := signOAuthState(key, githubOAuthStatePayload{State: "s", Verifier: "v", UserID: e.user.ID, ReturnTo: "/", Expires: time.Now().Add(time.Minute).Unix()})
 	crec := e.callback(e.user, forged, "s", "good")
 	assert.Equal(t, http.StatusConflict, crec.Code)

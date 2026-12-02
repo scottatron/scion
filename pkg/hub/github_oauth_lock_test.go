@@ -63,7 +63,7 @@ func (f *fakeAdvisoryLocker) TryAdvisoryLockObject(_ context.Context, class stor
 }
 
 func testLocker(l store.AdvisoryLocker) *userOAuthLocker {
-	ul := newUserOAuthLocker(l)
+	ul := newUserOAuthLocker(l, 0)
 	ul.wait = 2 * time.Second
 	ul.minBack = time.Millisecond
 	ul.maxBack = 5 * time.Millisecond
@@ -201,4 +201,14 @@ func TestUserOAuthLocker_NoAdvisoryLockerStillSerializes(t *testing.T) {
 	}
 	wg.Wait()
 	assert.EqualValues(t, 1, maxInside.Load())
+}
+
+func TestUserOAuthLockHolders_LeavesPoolCapacity(t *testing.T) {
+	for _, c := range []struct{ pool, want int }{{0, 2}, {1, 1}, {2, 1}, {5, 2}, {25, 12}, {200, 16}} {
+		got := userOAuthLockHolders(c.pool)
+		assert.Equal(t, c.want, got, "pool %d", c.pool)
+		if c.pool > 1 {
+			assert.Less(t, got, c.pool, "pool %d must keep a connection free for queries", c.pool)
+		}
+	}
 }
