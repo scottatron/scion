@@ -18,6 +18,8 @@ package hub
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -38,6 +40,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret/ciphertest"
+	"github.com/GoogleCloudPlatform/scion/pkg/secret/secretenvelope"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -55,6 +58,9 @@ type fakeOAuthGitHub struct {
 	revokeCode int
 	refreshErr string // OAuth error code returned on refresh
 	tokenCode  int    // overrides the token endpoint HTTP status when non-zero
+
+	challenge    string     // S256 code_challenge from the last authorize redirect
+	lastExchange url.Values // form of the last authorization-code exchange
 }
 
 func newFakeOAuthGitHub() *fakeOAuthGitHub {
@@ -81,8 +87,15 @@ func (f *fakeOAuthGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 		} else {
 			f.exchanges++
+			f.lastExchange = form
 			if form.Get("code") == "bad" {
 				return reply(200, `{"error":"bad_verification_code"}`)
+			}
+			sum := sha256.Sum256([]byte(form.Get("code_verifier")))
+			if form.Get("client_secret") != "client-secret-value" || form.Get("client_id") != "Iv1.test" ||
+				form.Get("redirect_uri") != "https://hub.test/api/v1/github-oauth/callback" ||
+				(f.challenge != "" && base64.RawURLEncoding.EncodeToString(sum[:]) != f.challenge) {
+				return reply(200, `{"error":"incorrect_client_credentials"}`)
 			}
 		}
 		f.seq++
@@ -195,6 +208,9 @@ func (e *ghOAuthEnv) authorize(user *store.User, returnTo string) (cookie, state
 	}
 	loc, err := url.Parse(rec.Header().Get("Location"))
 	require.NoError(e.t, err)
+	e.gh.mu.Lock()
+	e.gh.challenge = loc.Query().Get("code_challenge")
+	e.gh.mu.Unlock()
 	return cookie, loc.Query().Get("state"), rec
 }
 
@@ -564,8 +580,10 @@ func TestGitHubOAuth_DisconnectDecryptFailureKeepsCiphertext(t *testing.T) {
 	e := newGHOAuthEnv(t)
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
 	row := e.row()
+	// A v2 envelope naming a key the ring lacks; bare plaintext would pass through the legacy cipher.
+	undecryptable := secretenvelope.FormatV2Value("nokey", []byte("0123456789abcdef0123456789abcdef"))
 	ok, err := e.srv.githubOAuthStore().UpdateUserGitHubOAuth(context.Background(), e.user.ID, store.UserGitHubOAuthCond{Generation: row.Generation},
-		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{AccessEnc: "not-decryptable", RefreshEnc: row.RefreshTokenEnc,
+		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{AccessEnc: undecryptable, RefreshEnc: row.RefreshTokenEnc,
 			AccessExpiresAt: time.Now().Add(time.Hour), RefreshExpiresAt: time.Now().Add(24 * time.Hour)}})
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -574,7 +592,7 @@ func TestGitHubOAuth_DisconnectDecryptFailureKeepsCiphertext(t *testing.T) {
 	assert.Equal(t, http.StatusBadGateway, rec.Code)
 	got := e.row()
 	assert.Equal(t, store.GitHubOAuthStatusRevoking, got.Status)
-	assert.Equal(t, "not-decryptable", got.AccessTokenEnc, "ciphertext kept for a retry after key repair")
+	assert.Equal(t, undecryptable, got.AccessTokenEnc, "ciphertext kept for a retry after key repair")
 	assert.Equal(t, row.RefreshTokenEnc, got.RefreshTokenEnc)
 	assert.Zero(t, e.gh.revokes("grant"))
 }
@@ -593,8 +611,10 @@ func TestGitHubOAuth_SealFailureAfterExchangeRevokesNewToken(t *testing.T) {
 	assert.GreaterOrEqual(t, crec.Code, 500)
 	assert.Equal(t, 1, e.gh.exchanges)
 	assert.Equal(t, 1, e.gh.revokes("token")+e.gh.revokes("grant"), "token minted by the exchange is revoked")
-	_, err := e.srv.githubOAuthStore().GetUserGitHubOAuth(context.Background(), e.user.ID)
-	assert.ErrorIs(t, err, store.ErrNotFound)
+	row, err := e.srv.githubOAuthStore().GetUserGitHubOAuth(context.Background(), e.user.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.GitHubOAuthStatusUnconnected, row.Status, "nothing sealed or connected")
+	assert.Empty(t, row.AccessTokenEnc)
 }
 
 func TestGitHubOAuth_SweepSkipsRowReconnectedSinceSnapshot(t *testing.T) {
@@ -608,4 +628,93 @@ func TestGitHubOAuth_SweepSkipsRowReconnectedSinceSnapshot(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, store.GitHubOAuthStatusConnected, e.row().Status, "connected row untouched by a stale sweep")
 	assert.Zero(t, e.gh.revokes("grant"))
+}
+
+func TestGitHubOAuth_ExchangeSendsVerifierRedirectAndSecret(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	rec := e.connect(e.user)
+	require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
+	require.NotEmpty(t, e.gh.challenge)
+	form := e.gh.lastExchange
+	sum := sha256.Sum256([]byte(form.Get("code_verifier")))
+	assert.Equal(t, e.gh.challenge, base64.RawURLEncoding.EncodeToString(sum[:]), "code_verifier matches the S256 challenge")
+	assert.Equal(t, "https://hub.test/api/v1/github-oauth/callback", form.Get("redirect_uri"))
+	assert.Equal(t, "client-secret-value", form.Get("client_secret"))
+}
+
+func TestGitHubOAuth_StateCookieAttributes(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	_, _, rec := e.authorize(e.user, "")
+	require.Equal(t, http.StatusFound, rec.Code)
+	var set *http.Cookie
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == githubOAuthStateCookie {
+			set = c
+		}
+	}
+	require.NotNil(t, set)
+	assert.True(t, set.HttpOnly)
+	assert.True(t, set.Secure)
+	assert.Equal(t, http.SameSiteLaxMode, set.SameSite)
+	assert.Equal(t, githubOAuthCookiePath, set.Path)
+	assert.Positive(t, set.MaxAge)
+
+	cb := e.callback(e.user, set.Value, "wrong", "good")
+	var cleared *http.Cookie
+	for _, c := range cb.Result().Cookies() {
+		if c.Name == githubOAuthStateCookie {
+			cleared = c
+		}
+	}
+	require.NotNil(t, cleared, "state cookie is cleared on callback")
+	assert.Equal(t, githubOAuthCookiePath, cleared.Path)
+	assert.Negative(t, cleared.MaxAge)
+	assert.True(t, cleared.HttpOnly && cleared.Secure)
+}
+
+func TestGitHubOAuth_ManagedKeyringCookieKey(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	clk := &jkClock{t: time.Now()}
+	ring := jkRing(t, "versioned", "gen2", []string{"legacy"},
+		jkEntry{id: "legacy", secret: jkLegacySecret, signUntil: jkAt(time.Hour), verifyUntl: jkAt(2 * time.Hour)},
+		jkEntry{id: "gen2", secret: jkGen2Secret})
+	e.srv.userTokenService = jkUserSvc(t, ring, clk, UserTokenConfig{})
+
+	_, kid, ok := e.srv.githubOAuthCookieKey()
+	require.True(t, ok)
+	assert.Equal(t, "gen2", kid, "cookie signed under the active ring key")
+	rec := e.connect(e.user)
+	require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
+	assert.Equal(t, store.GitHubOAuthStatusConnected, e.row().Status)
+}
+
+func TestGitHubOAuth_DisconnectRevoke422KeepsRevoking(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+
+	e.gh.revokeCode = http.StatusUnprocessableEntity
+	rec := e.do(e.user, http.MethodDelete, "/api/v1/github-oauth", "", nil)
+	assert.Equal(t, http.StatusBadGateway, rec.Code)
+	assert.Equal(t, "github_revoke_pending", oauthErrCode(t, rec))
+	row := e.row()
+	assert.Equal(t, store.GitHubOAuthStatusRevoking, row.Status)
+	assert.NotEmpty(t, row.AccessTokenEnc)
+}
+
+func TestGitHubOAuth_AccountInUseByAnotherUser(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+
+	other := &store.User{ID: tid("oauth-user-b"), Email: "oauth-b@test.dev", DisplayName: "B", Role: store.UserRoleMember}
+	createTestUserWithRole(t, e.st, other.ID, other.Email, store.UserRoleMember, store.SystemRoleHubMember)
+	rec := e.connect(other)
+	assert.Equal(t, http.StatusConflict, rec.Code)
+	assert.Equal(t, "github_account_in_use", oauthErrCode(t, rec))
+	assert.Zero(t, e.gh.revokes("grant"), "the shared app grant must stay: the first user still holds it")
+	assert.Equal(t, 1, e.gh.revokes("token"), "only the new token is revoked")
+	assert.Equal(t, store.GitHubOAuthStatusConnected, e.row().Status)
+
+	// Once the first user disconnects, the account is free again.
+	require.Equal(t, http.StatusNoContent, e.do(e.user, http.MethodDelete, "/api/v1/github-oauth", "", nil).Code)
+	assert.Equal(t, http.StatusFound, e.connect(other).Code)
 }
