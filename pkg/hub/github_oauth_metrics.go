@@ -23,8 +23,8 @@ import (
 // Metric names emitted by the GitHub OAuth broker. Labels are drawn from
 // small fixed enums only (never user ids, logins or token material).
 const (
-	MetricGitHubOAuthConnect        = "scion_hub_github_oauth_connect_total"        // result
-	MetricGitHubOAuthDisconnect     = "scion_hub_github_oauth_disconnect_total"     // result
+	MetricGitHubOAuthConnect        = "scion_hub_github_oauth_connect_total"         // result
+	MetricGitHubOAuthDisconnect     = "scion_hub_github_oauth_disconnect_total"      // result
 	MetricGitHubOAuthRefreshFailure = "scion_hub_github_oauth_refresh_failure_total" // reason
 	MetricGitHubOAuthReauthRequired = "scion_hub_github_oauth_reauth_required_total"
 	MetricGitHubOAuthRevokeRetry    = "scion_hub_github_oauth_revoke_retry_total" // result
