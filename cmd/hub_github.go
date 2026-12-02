@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/apiclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/hubclient"
 	"github.com/GoogleCloudPlatform/scion/pkg/util"
 	"github.com/spf13/cobra"
@@ -141,6 +142,9 @@ func runHubGitHubConnect(ctx context.Context, svc hubclient.GitHubOAuthService, 
 	if !st.Configured {
 		return errors.New("GitHub OAuth is not configured on this Hub")
 	}
+	if st.Status == "revoking" {
+		return errors.New("a GitHub disconnect is still in progress; wait for it to finish and retry `scion hub github connect`")
+	}
 	startGen := st.Generation
 	if st.Connected {
 		_, _ = fmt.Fprintf(out, "Already connected as %s; reconnecting.\n", st.GitHubLogin)
@@ -167,11 +171,34 @@ func runHubGitHubConnect(ctx context.Context, svc hubclient.GitHubOAuthService, 
 		}
 		st, err := svc.Status(ctx)
 		if err != nil {
+			if isFatalGitHubPollError(err) {
+				return fmt.Errorf("checking GitHub connection status: %w", err)
+			}
 			continue
+		}
+		if !st.Configured {
+			return errors.New("GitHub OAuth is not configured on this Hub")
 		}
 		if st.Connected && st.Generation > startGen {
 			_, _ = fmt.Fprintf(out, "Connected GitHub account %s.\n", st.GitHubLogin)
 			return nil
 		}
+		if st.Status == "reauth_required" && st.Generation > startGen {
+			msg := "GitHub authorization failed; the connection requires re-authorization"
+			if st.StatusReason != "" {
+				msg += " (" + st.StatusReason + ")"
+			}
+			return errors.New(msg)
+		}
 	}
+}
+
+// isFatalGitHubPollError reports whether a status error will not resolve by
+// retrying: any 4xx API response. Network errors and 5xx are transient.
+func isFatalGitHubPollError(err error) bool {
+	var apiErr *apiclient.APIError
+	if errors.As(err, &apiErr) {
+		return apiErr.StatusCode >= 400 && apiErr.StatusCode < 500
+	}
+	return false
 }
