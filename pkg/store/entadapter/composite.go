@@ -328,6 +328,8 @@ func newTxCompositeStore(tx *ent.Tx) *CompositeStore {
 	txStore.TrajectoryHarvestStore.inTx = true
 	txStore.UploadSessionStore.inTx = true
 	txStore.HubSettingStore.inTx = true
+	txStore.UserGitHubOAuthStore.inTx = true
+	txStore.UserGitHubOAuthStore.txFencedWrite = &txStore.SecretStore.txFencedWrite
 	return txStore
 }
 
