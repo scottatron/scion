@@ -109,8 +109,8 @@ func runHubGitHubStatus(ctx context.Context, svc hubclient.GitHubOAuthService, o
 		return err
 	}
 	if !st.Configured {
+		// The Hub still reports any existing grant so it is not hidden.
 		_, _ = fmt.Fprintln(out, "GitHub OAuth is not configured on this Hub.")
-		return nil
 	}
 	_, _ = fmt.Fprintf(out, "Status:   %s\n", st.Status)
 	if st.GitHubLogin != "" {
@@ -125,7 +125,7 @@ func runHubGitHubStatus(ctx context.Context, svc hubclient.GitHubOAuthService, o
 	if st.RefreshTokenExpiresAt != nil {
 		_, _ = fmt.Fprintf(out, "Refresh token expires: %s\n", st.RefreshTokenExpiresAt.UTC().Format(time.RFC3339))
 	}
-	if st.Status == "reauth_required" {
+	if st.Configured && st.Status == "reauth_required" {
 		_, _ = fmt.Fprintln(out, "Run `scion hub github connect` to reconnect.")
 	}
 	return nil
