@@ -36,6 +36,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret/ciphertest"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -123,9 +124,26 @@ type ghOAuthEnv struct {
 	user *store.User
 }
 
+func setGitHubUserOAuthExperiment(t *testing.T, srv *Server, on bool) {
+	t.Helper()
+	var active []experiments.Experiment
+	for _, e := range experiments.Default().All() {
+		if e.Name == experiments.GitHubUserOAuth {
+			e.Default = on
+		}
+		active = append(active, e)
+	}
+	reg, err := experiments.NewRegistry(active, experiments.Default().Retired())
+	require.NoError(t, err)
+	srv.mu.Lock()
+	srv.experiments = reg
+	srv.mu.Unlock()
+}
+
 func newGHOAuthEnv(t *testing.T) *ghOAuthEnv {
 	t.Helper()
 	srv, st := testServer(t)
+	setGitHubUserOAuthExperiment(t, srv, true)
 	secretPath := filepath.Join(t.TempDir(), "client-secret")
 	require.NoError(t, os.WriteFile(secretPath, []byte("client-secret-value\n"), 0o600))
 	srv.cipher = ciphertest.Legacy()
@@ -517,4 +535,76 @@ func (e *ghOAuthEnv) stopAgent(id string) {
 	require.NoError(e.t, err)
 	a.Phase = "stopped"
 	require.NoError(e.t, e.st.UpdateAgent(context.Background(), a))
+}
+
+func TestGitHubOAuth_ExperimentOffHidesConnectRoutesOnly(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	setGitHubUserOAuthExperiment(t, e.srv, false)
+
+	assert.Equal(t, http.StatusNotFound, e.do(e.user, http.MethodGet, "/api/v1/github-oauth/authorize", "", nil).Code)
+	assert.Equal(t, http.StatusNotFound, e.callback(e.user, "x", "s", "good").Code)
+	assert.Equal(t, http.StatusOK, e.do(e.user, http.MethodGet, "/api/v1/github-oauth/status", "", nil).Code)
+	assert.Equal(t, http.StatusNoContent, e.do(e.user, http.MethodDelete, "/api/v1/github-oauth", "", nil).Code)
+}
+
+func TestGitHubOAuth_DisconnectRevoke401KeepsRevoking(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+
+	e.gh.revokeCode = http.StatusUnauthorized
+	rec := e.do(e.user, http.MethodDelete, "/api/v1/github-oauth", "", nil)
+	assert.Equal(t, http.StatusBadGateway, rec.Code)
+	assert.Equal(t, "github_revoke_pending", oauthErrCode(t, rec))
+	row := e.row()
+	assert.Equal(t, store.GitHubOAuthStatusRevoking, row.Status)
+	assert.NotEmpty(t, row.AccessTokenEnc)
+}
+
+func TestGitHubOAuth_DisconnectDecryptFailureKeepsCiphertext(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	row := e.row()
+	ok, err := e.srv.githubOAuthStore().ReplaceUserGitHubOAuthCiphertext(context.Background(), e.user.ID, "access", row.AccessTokenEnc, "not-decryptable")
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	rec := e.do(e.user, http.MethodDelete, "/api/v1/github-oauth", "", nil)
+	assert.Equal(t, http.StatusBadGateway, rec.Code)
+	got := e.row()
+	assert.Equal(t, store.GitHubOAuthStatusRevoking, got.Status)
+	assert.Equal(t, "not-decryptable", got.AccessTokenEnc, "ciphertext kept for a retry after key repair")
+	assert.Equal(t, row.RefreshTokenEnc, got.RefreshTokenEnc)
+	assert.Zero(t, e.gh.revokes("grant"))
+}
+
+func TestGitHubOAuth_SealFailureAfterExchangeRevokesNewToken(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	cookie, state, rec := e.authorize(e.user, "")
+	require.Equal(t, http.StatusFound, rec.Code)
+	e.srv.githubOAuthTestHooks = &githubOAuthHooks{BeforeGitHubCall: func(op string) {
+		if op == "user" {
+			e.srv.cipher = nil
+		}
+	}}
+
+	crec := e.callback(e.user, cookie, state, "good")
+	assert.GreaterOrEqual(t, crec.Code, 500)
+	assert.Equal(t, 1, e.gh.exchanges)
+	assert.Equal(t, 1, e.gh.revokes("token")+e.gh.revokes("grant"), "token minted by the exchange is revoked")
+	_, err := e.srv.githubOAuthStore().GetUserGitHubOAuth(context.Background(), e.user.ID)
+	assert.ErrorIs(t, err, store.ErrNotFound)
+}
+
+func TestGitHubOAuth_SweepSkipsRowReconnectedSinceSnapshot(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	stale := e.row().Generation + 1 // the generation a revoking snapshot would carry
+
+	cfg, herr := e.srv.githubOAuthReady()
+	require.Nil(t, herr)
+	err := e.srv.disconnectGitHubOAuthExpecting(context.Background(), cfg, e.user.ID, &stale)
+	require.NoError(t, err)
+	assert.Equal(t, store.GitHubOAuthStatusConnected, e.row().Status, "connected row untouched by a stale sweep")
+	assert.Zero(t, e.gh.revokes("grant"))
 }
