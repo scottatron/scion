@@ -66,6 +66,10 @@ type githubAppPublicConfig struct {
 	AppSlug               string
 	CommandMentionAliases []string
 	ExtraReposPolicy      string
+	OAuthClientID         string
+	OAuthClientSecretPath string
+	OAuthRedirectURL      string
+	OAuthAPIBaseURL       string
 }
 
 func (a githubAppPublicConfig) equal(b githubAppPublicConfig) bool {
@@ -76,7 +80,11 @@ func (a githubAppPublicConfig) equal(b githubAppPublicConfig) bool {
 		a.PrivateKeyPath == b.PrivateKeyPath &&
 		a.AppSlug == b.AppSlug &&
 		slices.Equal(a.CommandMentionAliases, b.CommandMentionAliases) &&
-		a.ExtraReposPolicy == b.ExtraReposPolicy
+		a.ExtraReposPolicy == b.ExtraReposPolicy &&
+		a.OAuthClientID == b.OAuthClientID &&
+		a.OAuthClientSecretPath == b.OAuthClientSecretPath &&
+		a.OAuthRedirectURL == b.OAuthRedirectURL &&
+		a.OAuthAPIBaseURL == b.OAuthAPIBaseURL
 }
 
 func githubAppPublicFrom(c GitHubAppServerConfig) githubAppPublicConfig {
@@ -89,6 +97,10 @@ func githubAppPublicFrom(c GitHubAppServerConfig) githubAppPublicConfig {
 		AppSlug:               c.AppSlug,
 		CommandMentionAliases: slices.Clone(c.CommandMentionAliases),
 		ExtraReposPolicy:      c.ExtraReposPolicy,
+		OAuthClientID:         c.OAuthClientID,
+		OAuthClientSecretPath: c.OAuthClientSecretPath,
+		OAuthRedirectURL:      c.OAuthRedirectURL,
+		OAuthAPIBaseURL:       c.OAuthAPIBaseURL,
 	}
 }
 
@@ -107,6 +119,10 @@ func (s *Server) setGitHubAppPublicLocked(g githubAppPublicConfig) bool {
 	s.config.GitHubAppConfig.AppSlug = g.AppSlug
 	s.config.GitHubAppConfig.CommandMentionAliases = slices.Clone(g.CommandMentionAliases)
 	s.config.GitHubAppConfig.ExtraReposPolicy = g.ExtraReposPolicy
+	s.config.GitHubAppConfig.OAuthClientID = g.OAuthClientID
+	s.config.GitHubAppConfig.OAuthClientSecretPath = g.OAuthClientSecretPath
+	s.config.GitHubAppConfig.OAuthRedirectURL = g.OAuthRedirectURL
+	s.config.GitHubAppConfig.OAuthAPIBaseURL = g.OAuthAPIBaseURL
 	if prev.AppID != g.AppID || prev.APIBaseURL != g.APIBaseURL || prev.PrivateKeyPath != g.PrivateKeyPath {
 		s.githubAppIdentity.reset()
 	}
