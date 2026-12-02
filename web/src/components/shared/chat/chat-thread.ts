@@ -3093,7 +3093,6 @@ export class ScionChatThread extends LitElement {
         agentId: eventData.agentId || '',
         createdAt: eventData.createdAt || new Date().toISOString(),
         ...(eventData.channel != null ? { channel: eventData.channel } : {}),
-        ...(eventData.threadId != null ? { threadId: eventData.threadId } : {}),
         ...(eventData.groupId != null ? { groupId: eventData.groupId } : {}),
         ...(eventData.dispatchState != null ? { dispatchState: eventData.dispatchState } : {}),
         ...(eventData.dispatchFailureReason != null
@@ -6467,8 +6466,32 @@ export class ScionChatThread extends LitElement {
     return Date.now() - press.at <= PRESS_LINK_WINDOW_MS ? press.href : null;
   }
 
+  /**
+   * Modal overlays hosted inside `<scion-chat-message>` (or its nested cards).
+   * Pointer/tap/contextmenu events originating inside these overlays belong to
+   * the overlay and must never trigger the underlying chat message menu.
+   */
+  private static readonly MESSAGE_OVERLAY_SELECTOR =
+    'dialog, sl-dialog, sl-drawer, scion-command-confirm-dialog, scion-chat-file-preview';
+
+  private static readonly MESSAGE_TAP_IGNORE_SELECTOR =
+    'a, button, summary, sl-button, sl-icon-button, sl-checkbox, sl-dropdown, sl-menu, sl-menu-item, dialog, sl-dialog, sl-drawer, scion-command-confirm-dialog, scion-chat-file-preview, scion-chat-decisions, scion-chat-secret-request, scion-chat-command-request, .entity-link, .mention, .reply-preview';
+
+  private eventMatchesInMessagePath(e: Event, selector: string): boolean {
+    for (const node of e.composedPath()) {
+      if (node === e.currentTarget) break;
+      if (node instanceof Element && node.matches(selector)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /** Handle right-click on a message to show context menu. */
   private handleMessageContextMenu(e: MouseEvent, msg: Message): void {
+    if (this.eventMatchesInMessagePath(e, ScionChatThread.MESSAGE_OVERLAY_SELECTOR)) {
+      return;
+    }
     // A context menu the keyboard raised (the ContextMenu key on a focused
     // message) may carry no pointer position: anchor it to the message.
     const noPosition = e.clientX === 0 && e.clientY === 0;
@@ -6834,20 +6857,13 @@ export class ScionChatThread extends LitElement {
     // actions dots) — only intervene on devices that cannot hover.
     if (!window.matchMedia('(hover: none)').matches) return;
 
-    // Walk the composed path up to the message host so controls inside nested
-    // shadow roots (<scion-chat-decisions>, <sl-button>, <sl-icon>) are
-    // recognized instead of stopping at an inner shadow boundary.
+    // Walk the composed path up to the message host so controls and overlays
+    // inside nested shadow roots (<scion-chat-decisions>, <sl-dialog>,
+    // <scion-command-confirm-dialog>, <sl-checkbox>, <sl-button>, <sl-icon>)
+    // are recognized instead of stopping at an inner shadow boundary.
     // `summary` toggles a <details> (a set's decision-response answers).
-    for (const node of e.composedPath()) {
-      if (node === e.currentTarget) break;
-      if (
-        node instanceof Element &&
-        node.matches(
-          'a, button, summary, sl-button, sl-icon-button, scion-chat-decisions, scion-chat-secret-request, scion-chat-command-request, .entity-link, .mention, .reply-preview'
-        )
-      ) {
-        return;
-      }
+    if (this.eventMatchesInMessagePath(e, ScionChatThread.MESSAGE_TAP_IGNORE_SELECTOR)) {
+      return;
     }
 
     this.handleMessageContextMenu(e, msg);
@@ -7348,7 +7364,6 @@ export class ScionChatThread extends LitElement {
       new CustomEvent<ChatSendDetail>('chat-send', {
         detail: {
           text: '',
-          plain: false,
           interrupt: false,
           mentions: [],
           attachmentIds: [],
@@ -7425,7 +7440,7 @@ export class ScionChatThread extends LitElement {
 
   // DEPRECATED(wave-1): agentId-based send — remove after v2 is stable and flag is permanently ON.
   private async handleChatSend(e: CustomEvent<ChatSendDetail>): Promise<void> {
-    const { text, plain, interrupt, mentions, onSuccess } = e.detail;
+    const { text, interrupt, mentions, onSuccess } = e.detail;
     if (!text || this.sending) return;
 
     this.sending = true;
@@ -7434,7 +7449,7 @@ export class ScionChatThread extends LitElement {
     try {
       // Build the POST body, including mentions when present.
       const body: Record<string, unknown> = {
-        structured_message: { msg: text, plain },
+        structured_message: { msg: text },
         interrupt,
       };
       if (mentions && mentions.length > 0) {
@@ -8116,7 +8131,6 @@ export class ScionChatThread extends LitElement {
             senderName=${senderDisplayName}
             ?fromAgent=${isFromAgent}
             ?senderIsAgent=${isAgentSender}
-            ?plain=${msg.plain ?? false}
             agentSlug=${isFromAgent ? senderDisplayName : ''}
             timestamp=${msg.createdAt}
             .showHeader=${showHeader}

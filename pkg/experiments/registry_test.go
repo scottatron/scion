@@ -718,6 +718,9 @@ func TestAgentEditHeld_RegisteredDefaultOff(t *testing.T) {
 	if entry.Stage != StageAlpha || entry.Issue != "ptone/scion#3952" {
 		t.Errorf("held edits experiment metadata mismatch: %+v", entry)
 	}
+	if !strings.Contains(entry.Description, "secrets") || !strings.Contains(entry.Description, "all but secrets") {
+		t.Errorf("description must state that secrets edits stay pending even when the Runtime Broker re-renders at start (changedFields): %q", entry.Description)
+	}
 }
 
 // TestSecretRotationExperimentRegistered pins server.secret_rotation
@@ -918,6 +921,28 @@ func TestSystemOneExperimentRegistered(t *testing.T) {
 		t.Fatalf("must have both LayerServer and LayerWeb, got %v", e.Layers)
 	}
 	if e.Issue != "ptone/scion#8044" || e.Stage != StageAlpha || e.Owner != "system-one" {
+		t.Fatalf("unexpected registration: %+v", e)
+	}
+}
+
+// TestSystemOneEvaluateExperimentRegistered pins hub.system_one_evaluate
+// (ptone/scion#10138): server-only layer, alpha, default off, requiring
+// hub.system_one.
+func TestSystemOneEvaluateExperimentRegistered(t *testing.T) {
+	e, ok := Default().Lookup(SystemOneEvaluate)
+	if !ok {
+		t.Fatalf("%s is not registered", SystemOneEvaluate)
+	}
+	if SystemOneEvaluate != "hub.system_one_evaluate" {
+		t.Fatalf("frozen name changed: %q", SystemOneEvaluate)
+	}
+	if e.Default {
+		t.Fatal("hub.system_one_evaluate must default to off")
+	}
+	if !e.HasLayer(LayerServer) || e.HasLayer(LayerWeb) {
+		t.Fatalf("must have only LayerServer, got %v", e.Layers)
+	}
+	if e.Issue != "ptone/scion#10138" || e.Stage != StageAlpha || e.Owner != "system-one" {
 		t.Fatalf("unexpected registration: %+v", e)
 	}
 }

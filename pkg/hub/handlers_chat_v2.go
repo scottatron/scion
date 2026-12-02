@@ -1807,7 +1807,6 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		Msg:         agentContent,
 		Type:        msgType,
 		Channel:     "web",
-		ThreadID:    key,
 	}
 
 	// The primary is NOT a mention recipient — it should not carry mention
@@ -1913,7 +1912,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 
 	// Validate through the messaging choke point (AC-8).
 	// Runs after authorization so unauthorized users see 403, not 400.
-	if err := messaging.ValidateLegacyMessage(chatSendValidationEnvelope(msg, attachmentRefs)); err != nil {
+	if err := messaging.ValidateStructured(chatSendValidationEnvelope(msg, attachmentRefs)); err != nil {
 		return nil, chatSendValidationError(err.Error())
 	}
 
@@ -2055,6 +2054,7 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 	// Wake: after conversation resolution, so a resolution failure cannot
 	// leave the agent awake with no message, and before persistence, so a
 	// failed wake leaves no row behind and the client keeps the draft.
+	var primaryWakeStillInitializing bool
 	if wakePrimary {
 		// A wake request outlives the server-wide WriteTimeout: give it
 		// one bounded budget covering the resume, readiness and delivery,
@@ -2090,12 +2090,15 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			// a wait that ends without a ready agent answers as a
 			// deferred wake does below.
 			var awaitErr error
-			wakeErr, awaitErr = s.wakeOrAwaitStart(wakeCtx, primaryAgent)
+			primaryWakeStillInitializing, wakeErr, awaitErr = s.wakeOrAwaitStart(wakeCtx, primaryAgent)
 			if wakeErr == nil && awaitErr != nil {
 				wakeRes = &WakeResult{Outcome: WakeDeferred}
 			}
 		} else {
 			wakeRes, wakeErr = s.wakeAgentForDMAuthorized(wakeCtx, primaryAgent, s.explicitWakeAuthorize(wakeCtx, user))
+			if wakeErr == nil && wakeRes != nil && wakeRes.StillInitializing {
+				primaryWakeStillInitializing = true
+			}
 		}
 		cancelWake()
 		if wakeErr != nil {
@@ -2359,72 +2362,95 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 		// dispatchWithBrokerRetry (effectiveInterrupt), the single place
 		// that decides it.
 		primaryInterrupt := interrupt && state.Phase(primaryAgent.Phase) == state.PhaseRunning
-		if _, err := s.holdOrDispatch(retryCtx, primaryAgent, storeMsg.ID, storeMsg, func() error {
-			return dispatchWithBrokerRetry(
-				retryCtx,
-				s.deliveryMarker(),
-				nil,
-				dispatcher,
-				primaryAgent,
-				agentContent,
-				primaryInterrupt,
-				msg,
-				withSyncAutoWakeHook(func(_ context.Context, target *store.Agent) (context.Context, context.CancelFunc, error) {
-					if s != nil && s.store != nil && target != nil {
-						if fresh, err := s.store.GetAgent(ctx, target.ID); err == nil && fresh != nil {
-							*target = *fresh
+		var primaryHeld bool
+		var primaryDispatchErr error
+		if primaryWakeStillInitializing {
+			primaryHeld, primaryDispatchErr = s.holdMessageAwaitingReady(retryCtx, primaryAgent, storeMsg.ID, storeMsg)
+		}
+		if !primaryHeld && primaryDispatchErr == nil {
+			_, primaryDispatchErr = s.holdOrDispatch(retryCtx, primaryAgent, storeMsg.ID, storeMsg, func() error {
+				return dispatchWithBrokerRetry(
+					retryCtx,
+					s.deliveryMarker(),
+					nil,
+					dispatcher,
+					primaryAgent,
+					agentContent,
+					primaryInterrupt,
+					msg,
+					withSyncAutoWakeHook(func(_ context.Context, target *store.Agent) (context.Context, context.CancelFunc, error) {
+						if s != nil && s.store != nil && target != nil {
+							if fresh, err := s.store.GetAgent(ctx, target.ID); err == nil && fresh != nil {
+								*target = *fresh
+							}
 						}
-					}
-					canAutoWake := s.shouldQueueAutoWake(target) && !s.agentHeldOrUnknown(ctx, target.ID)
-					canExplicitWake := opts.Wake && !s.agentHeldOrUnknown(ctx, target.ID) &&
-						(s.isHubAutoSuspending(target) || state.Phase(store.EffectiveRestingPhase(target)) == state.PhaseSuspended) &&
-						s.agentLifecycleAllowed(ctx, user, target)
-					if !canAutoWake && !canExplicitWake {
-						if s.validateAgentDeliverable(target) == nil {
-							return nil, nil, errNoWakeRecovery
+						canAutoWake := s.shouldQueueAutoWake(target) && !s.agentHeldOrUnknown(ctx, target.ID)
+						canExplicitWake := opts.Wake && !s.agentHeldOrUnknown(ctx, target.ID) &&
+							(s.isHubAutoSuspending(target) || state.Phase(store.EffectiveRestingPhase(target)) == state.PhaseSuspended) &&
+							s.agentLifecycleAllowed(ctx, user, target)
+						if !canAutoWake && !canExplicitWake {
+							if s.validateAgentDeliverable(target) == nil {
+								return nil, nil, errNoWakeRecovery
+							}
+							return nil, nil, &errAgentIdleSuspending{agent: target, claimActive: s.isHubAutoSuspending(target)}
 						}
-						return nil, nil, &errAgentIdleSuspending{agent: target, claimActive: s.isHubAutoSuspending(target)}
-					}
-					if opts.BeforeWake != nil {
-						opts.BeforeWake(len(agents))
-					}
-					emitSendProgress(ChatSendProgressResuming)
-					baseCtx := ctx
-					if opts.DetachWake {
-						baseCtx = context.WithoutCancel(ctx)
-					}
-					wakeCtx, cancelWake := context.WithTimeout(baseCtx, chatWakeResumeBudget)
-					var dmErr *AgentDMError
-					var awaitErr error
-					if canAutoWake {
-						dmErr, awaitErr = s.wakeOrAwaitStart(wakeCtx, target)
-					} else {
-						var wakeRes *WakeResult
-						wakeRes, dmErr = s.wakeAgentForDMAuthorized(wakeCtx, target, s.explicitWakeAuthorize(wakeCtx, user))
-						if dmErr == nil && wakeRes != nil && wakeRes.Outcome == WakeDeferred {
-							awaitErr = s.awaitStartInProgress(wakeCtx, target)
+						if opts.BeforeWake != nil {
+							opts.BeforeWake(len(agents))
 						}
-					}
-					cancelWake()
-					if dmErr != nil {
-						return nil, nil, &errAutoWakeRefused{dmErr: dmErr}
-					}
-					if awaitErr != nil {
-						return nil, nil, &errAutoWakeRefused{dmErr: startInProgressDMError(target, awaitErr), awaitErr: awaitErr}
-					}
-					newCtx, newCancel := context.WithTimeout(withDispatchMessageID(baseCtx, storeMsg.ID), 30*time.Second)
-					if err := s.refreshHoldLaunchAfterWake(newCtx, target, storeMsg.ID, storeMsg); err != nil {
-						newCancel()
-						return nil, nil, err
-					}
-					emitSendProgress(ChatSendProgressSending)
-					return newCtx, newCancel, nil
-				}),
-				withAdjustUrgentAfterWake(func(target *store.Agent, _ bool) bool {
-					return interrupt && state.Phase(target.Phase) == state.PhaseRunning
-				}),
-			)
-		}); err != nil {
+						emitSendProgress(ChatSendProgressResuming)
+						baseCtx := ctx
+						if opts.DetachWake {
+							baseCtx = context.WithoutCancel(ctx)
+						}
+						wakeCtx, cancelWake := context.WithTimeout(baseCtx, chatWakeResumeBudget)
+						var stillInit bool
+						var dmErr *AgentDMError
+						var awaitErr error
+						if canAutoWake {
+							stillInit, dmErr, awaitErr = s.wakeOrAwaitStart(wakeCtx, target)
+						} else {
+							var wakeRes *WakeResult
+							wakeRes, dmErr = s.wakeAgentForDMAuthorized(wakeCtx, target, s.explicitWakeAuthorize(wakeCtx, user))
+							if dmErr == nil && wakeRes != nil {
+								stillInit = wakeRes.StillInitializing
+								if wakeRes.Outcome == WakeDeferred {
+									stillInit, awaitErr = s.awaitStartInProgress(wakeCtx, target)
+								}
+							}
+						}
+						cancelWake()
+						if dmErr != nil {
+							return nil, nil, &errAutoWakeRefused{dmErr: dmErr}
+						}
+						if awaitErr != nil {
+							return nil, nil, &errAutoWakeRefused{dmErr: startInProgressDMError(target, awaitErr), awaitErr: awaitErr}
+						}
+						newCtx, newCancel := context.WithTimeout(withDispatchMessageID(baseCtx, storeMsg.ID), 30*time.Second)
+						if stillInit {
+							heldAfterWake, holdErr := s.holdMessageAwaitingReady(newCtx, target, storeMsg.ID, storeMsg)
+							if holdErr != nil {
+								newCancel()
+								return nil, nil, holdErr
+							}
+							if heldAfterWake {
+								newCancel()
+								return nil, nil, errHeldAfterAutoWake
+							}
+						}
+						if err := s.refreshHoldLaunchAfterWake(newCtx, target, storeMsg.ID, storeMsg); err != nil {
+							newCancel()
+							return nil, nil, err
+						}
+						emitSendProgress(ChatSendProgressSending)
+						return newCtx, newCancel, nil
+					}),
+					withAdjustUrgentAfterWake(func(target *store.Agent, _ bool) bool {
+						return interrupt && state.Phase(target.Phase) == state.PhaseRunning
+					}),
+				)
+			})
+		}
+		if err := primaryDispatchErr; err != nil {
 			s.messageLog.Error("Failed to dispatch to agent", "agent", primaryAgent.Slug, "error", err)
 			_ = s.markFailed(ctx, storeMsg.ID, err.Error())
 			// Mirror the store update above in storeMsg so the response
@@ -2495,7 +2521,6 @@ func (s *Server) sendAgentRouted(ctx context.Context, key, projectID string, use
 			mentionMsg.SenderID = msg.SenderID
 			mentionMsg.RecipientID = mentionAgent.ID
 			mentionMsg.Channel = "web"
-			mentionMsg.ThreadID = key
 			// W7: Copy attachment paths and metadata to mention messages.
 			mentionMsg.Attachments = msg.Attachments
 			mentionMsg.AttachmentMounts = msg.AttachmentMounts
@@ -6308,7 +6333,7 @@ func (s *Server) recordThreadMembersAsync(ctx context.Context, m threadMembershi
 		defer func() {
 			if rec := recover(); rec != nil {
 				s.messageLog.Error("thread membership: panic recording members",
-					"thread", m.ThreadKey, "panic", fmt.Sprint(rec))
+					"thread", m.ThreadKey, "panic_type", fmt.Sprintf("%T", rec))
 			}
 		}()
 		ctx, cancel := context.WithTimeout(ctx, threadMembershipTimeout)

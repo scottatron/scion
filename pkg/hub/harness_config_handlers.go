@@ -30,6 +30,7 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/imagecheck"
 	"github.com/GoogleCloudPlatform/scion/pkg/storage"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -314,6 +315,10 @@ func (s *Server) createHarnessConfig(w http.ResponseWriter, r *http.Request) {
 	createScope := req.Scope
 	if createScope == "" {
 		createScope = store.HarnessConfigScopeGlobal
+	}
+	if createScope == store.HarnessConfigScopeProject && req.ScopeID == "" {
+		ValidationError(w, "scopeId is required for project-scoped harness configs", nil)
+		return
 	}
 	// A user-scope harness config belongs to the caller: its scope and
 	// owner are the caller for every caller, never a request field.
@@ -991,18 +996,40 @@ func validRecordedSourceURL(s string) bool {
 }
 
 // validReimportSourceURL reports whether a reimport sourceUrl override is
-// acceptable. It applies validRecordedSourceURL, and additionally accepts the
-// documented scheme-less "github.com/..." shorthand when its https:// form
-// passes the same check (NormalizeTemplateSourceURL adds the scheme).
+// acceptable with scm.multi_provider disabled. It applies validRecordedSourceURL,
+// and additionally accepts the documented scheme-less "github.com/..." shorthand
+// when its https:// form passes the same check (NormalizeTemplateSourceURL adds
+// the scheme).
 func validReimportSourceURL(s string) bool {
+	return validReimportSourceURLWithOptions(s, false)
+}
+
+// validReimportSourceURLWithOptions applies validReimportSourceURL and, when
+// multiProvider is true, also accepts scheme-less shorthands for any built-in
+// SCM web host (e.g. "gitlab.com/...").
+func validReimportSourceURLWithOptions(s string, multiProvider bool) bool {
 	if len(s) > maxRecordedSourceURLBytes {
 		return false
 	}
 	if validRecordedSourceURL(s) {
 		return true
 	}
-	if len(s) >= len("github.com/") && strings.EqualFold(s[:len("github.com/")], "github.com/") {
-		return validRecordedSourceURL("https://" + s)
+	if idx := strings.IndexByte(s, '/'); idx > 0 {
+		host := s[:idx]
+		// Only ASCII hostnames may match built-in SCM hosts so Unicode
+		// case-folding (e.g. 'İ' -> 'i') is refused.
+		ascii := true
+		for i := 0; i < len(host); i++ {
+			if host[i] >= 0x80 {
+				ascii = false
+				break
+			}
+		}
+		if ascii {
+			if _, ok := config.DefaultAllowedSCMWebHost(host, multiProvider); ok {
+				return validRecordedSourceURL("https://" + s)
+			}
+		}
 	}
 	return false
 }
@@ -1349,6 +1376,13 @@ func (s *Server) handleHarnessConfigClone(w http.ResponseWriter, r *http.Request
 	if destScope == "" {
 		destScope = store.HarnessConfigScopeGlobal
 	}
+	if destScope == store.HarnessConfigScopeProject && scopeID == "" && source.Scope == store.HarnessConfigScopeProject {
+		scopeID = source.ScopeID
+	}
+	if destScope == store.HarnessConfigScopeProject && scopeID == "" {
+		ValidationError(w, "scopeId is required for project-scoped harness configs", nil)
+		return
+	}
 	switch destScope {
 	case store.HarnessConfigScopeGlobal:
 		userIdent := GetUserIdentityFromContext(ctx)
@@ -1583,9 +1617,17 @@ func (s *Server) handleHarnessConfigReimport(w http.ResponseWriter, r *http.Requ
 	// A sourceUrl override gets the same validation as finalize, before it
 	// is normalized or fetched.
 	sourceURL := strings.TrimSpace(req.SourceURL)
-	if sourceURL != "" && !validReimportSourceURL(sourceURL) {
-		ValidationError(w, invalidSourceURLMessage, nil)
-		return
+	if sourceURL != "" {
+		var validOverride bool
+		if s.experimentEnabled(experiments.SCMMultiProvider) {
+			validOverride = validReimportSourceURLWithOptions(sourceURL, true)
+		} else {
+			validOverride = validReimportSourceURL(sourceURL)
+		}
+		if !validOverride {
+			ValidationError(w, invalidSourceURLMessage, nil)
+			return
+		}
 	}
 	if sourceURL == "" {
 		sourceURL = hc.SourceURL

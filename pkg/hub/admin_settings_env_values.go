@@ -21,6 +21,7 @@ import (
 	"log/slog"
 	"reflect"
 	"strings"
+	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/config/opsettings"
@@ -159,32 +160,33 @@ func serverConfigResponseFromSettings(vs *config.VersionedSettings) ServerConfig
 		telemetry = &opsettings.TelemetrySettings{V1TelemetryConfig: *vs.Telemetry}
 	}
 	resp := ServerConfigResponse{
-		SchemaVersion:        vs.SchemaVersion,
-		ActiveProfile:        vs.ActiveProfile,
-		DefaultTemplate:      vs.DefaultTemplate,
-		DefaultHarnessConfig: vs.DefaultHarnessConfig,
-		ImageRegistry:        vs.ImageRegistry,
-		WorkspacePath:        vs.WorkspacePath,
-		Server:               vs.Server,
-		Telemetry:            telemetry,
-		Runtimes:             vs.Runtimes,
-		HarnessConfigs:       vs.HarnessConfigs,
-		Profiles:             vs.Profiles,
-		DefaultMaxTurns:      vs.DefaultMaxTurns,
-		DefaultMaxModelCalls: vs.DefaultMaxModelCalls,
-		DefaultMaxDuration:   vs.DefaultMaxDuration,
-		DefaultResources:     vs.DefaultResources,
-		DefaultModel:         vs.DefaultModel,
-		DefaultThinkingLevel: vs.DefaultThinkingLevel,
-		DefaultMaxAgentRole:  vs.DefaultMaxAgentRole,
-		DefaultAgentRole:     vs.DefaultAgentRole,
-		DefaultRuntimeBroker: vs.DefaultRuntimeBroker,
-		DefaultTimezone:      vs.DefaultTimezone,
-		AutoInjectGcloudADC:  vs.AutoInjectGcloudADC,
-		AutoExposePorts:      vs.AutoExposePorts,
-		Quotas:               vs.Quotas,
-		AgentSecrets:         vs.AgentSecrets,
-		BrokerPolicy:         vs.BrokerPolicy,
+		SchemaVersion:                vs.SchemaVersion,
+		ActiveProfile:                vs.ActiveProfile,
+		DefaultTemplate:              vs.DefaultTemplate,
+		DefaultHarnessConfig:         vs.DefaultHarnessConfig,
+		ImageRegistry:                vs.ImageRegistry,
+		WorkspacePath:                vs.WorkspacePath,
+		Server:                       vs.Server,
+		Telemetry:                    telemetry,
+		Runtimes:                     vs.Runtimes,
+		HarnessConfigs:               vs.HarnessConfigs,
+		Profiles:                     vs.Profiles,
+		DefaultMaxTurns:              vs.DefaultMaxTurns,
+		DefaultMaxModelCalls:         vs.DefaultMaxModelCalls,
+		DefaultMaxDuration:           vs.DefaultMaxDuration,
+		DefaultResources:             vs.DefaultResources,
+		DefaultModel:                 vs.DefaultModel,
+		DefaultThinkingLevel:         vs.DefaultThinkingLevel,
+		DefaultMaxAgentRole:          vs.DefaultMaxAgentRole,
+		DefaultAgentRole:             vs.DefaultAgentRole,
+		DefaultInstallationAgentRole: vs.DefaultInstallationAgentRole,
+		DefaultRuntimeBroker:         vs.DefaultRuntimeBroker,
+		DefaultTimezone:              vs.DefaultTimezone,
+		AutoInjectGcloudADC:          vs.AutoInjectGcloudADC,
+		AutoExposePorts:              vs.AutoExposePorts,
+		Quotas:                       vs.Quotas,
+		AgentSecrets:                 vs.AgentSecrets,
+		BrokerPolicy:                 vs.BrokerPolicy,
 
 		DefaultGCPIdentityMode:             vs.DefaultGCPIdentityMode,
 		DefaultGCPIdentityServiceAccountID: vs.DefaultGCPIdentityServiceAccountID,
@@ -317,7 +319,35 @@ func envValueEqualsShown(envK *koanf.Koanf, key string, running map[string]any) 
 	}
 	ev, eok := plain[key]
 	rv, rok := running[key]
-	return eok == rok && (!eok || reflect.DeepEqual(ev, rv))
+	if eok != rok {
+		return false
+	}
+	if !eok {
+		return true
+	}
+	if reflect.DeepEqual(ev, rv) {
+		return true
+	}
+	return equalDurationStrings(ev, rv)
+}
+
+// equalDurationStrings reports whether a and b are string representations of
+// the same Go duration (e.g. "3h" and "3h0m0s").
+func equalDurationStrings(a, b any) bool {
+	sa, okA := a.(string)
+	sb, okB := b.(string)
+	if !okA || !okB {
+		return false
+	}
+	da, errA := time.ParseDuration(sa)
+	if errA != nil {
+		return false
+	}
+	db, errB := time.ParseDuration(sb)
+	if errB != nil {
+		return false
+	}
+	return da == db
 }
 
 // startupOverriddenServerKeys are the server keys that start-up sets after

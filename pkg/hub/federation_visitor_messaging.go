@@ -453,7 +453,7 @@ var visitorStructuredFields = map[string]bool{
 	"msg":       true,
 	"type":      true,
 	"recipient": true, // a group recipient is refused; any other value is replaced by the target agent
-	// Validated by messaging.ValidateLegacyMessage (the one version).
+	// Validated by messaging.ValidateStructured (the one version).
 	"version": true,
 	// Set by the hub, whatever the client sends (handleAgentMessage).
 	"timestamp": true,
@@ -563,17 +563,26 @@ func stampVisitorSender(md map[string]string, identity Identity) map[string]stri
 		return md
 	}
 	issuer := visitorIssuerLabel(visitor.IssuerURL())
-	name := visitor.Email()
-	if name == "" {
-		name = visitor.ID()
-	}
 	out := make(map[string]string, len(md)+4)
 	for k, v := range md {
 		out[k] = v
 	}
 	out[messages.MetadataSenderVisitor] = "true"
-	out[messages.MetadataSenderEmail] = visitor.Email()
 	out[messages.MetadataSenderIssuer] = issuer
+	if visitor.IsWorkload() {
+		name := visitor.DisplayName()
+		if name == "" {
+			name = visitor.ID()
+		}
+		out[messages.MetadataSenderDisplay] = name + " (workload via " + issuer + ")"
+		out[messages.MetadataSenderWorkload] = visitor.WorkloadClass()
+		return out
+	}
+	name := visitor.Email()
+	if name == "" {
+		name = visitor.ID()
+	}
+	out[messages.MetadataSenderEmail] = visitor.Email()
 	out[messages.MetadataSenderDisplay] = name + " (visitor via " + issuer + ")"
 	return out
 }

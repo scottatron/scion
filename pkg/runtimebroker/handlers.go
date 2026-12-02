@@ -5947,7 +5947,7 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request, id, project
 				return
 			}
 		}
-		if strings.Contains(err.Error(), "not found") {
+		if errors.Is(err, ErrAgentNotFound) {
 			span.SetStatus(codes.Error, err.Error())
 			NotFound(w, "Agent")
 			return
@@ -7235,11 +7235,13 @@ func (s *Server) extractRequiredEnvKeysChecked(req CreateAgentRequest, hydratedT
 			required[k] = struct{}{}
 		}
 
-		// Get harness config env keys
-		for _, hcfg := range settings.HarnessConfigs {
-			for k, v := range hcfg.Env {
-				if v == "" {
-					required[k] = struct{}{}
+		// Get harness config env keys for the selected harness config only.
+		if harnessConfigName != "" {
+			if hcfg, ok := settings.HarnessConfigs[harnessConfigName]; ok {
+				for k, v := range hcfg.Env {
+					if v == "" {
+						required[k] = struct{}{}
+					}
 				}
 			}
 		}

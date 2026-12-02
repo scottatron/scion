@@ -559,7 +559,7 @@ func (s *Server) resolveTriggerMessageTarget(
 		InternalError(w)
 		return "", MessageEventPayload{}, false
 	}
-	if sourceKind == store.TriggerSourceKindGitHub && isAgentCaller(ctx) && resolved.AgentID != identity.ID() {
+	if policy, ok := trigger.LookupSourceKind(sourceKind); ok && policy.AgentCallerSelfTargetOnly && isAgentCaller(ctx) && resolved.AgentID != identity.ID() {
 		logAuthzDenial(r, identity, Resource{
 			Type:       permissions.ResourceAgent,
 			ID:         resolved.AgentID,
@@ -567,7 +567,7 @@ func (s *Server) resolveTriggerMessageTarget(
 			ParentID:   projectID,
 		}, ActionMessage, denialPrefix+": agent caller may only target itself")
 		writeError(w, http.StatusForbidden, ErrCodeForbidden,
-			"agent callers may only target themselves on github triggers", nil)
+			fmt.Sprintf("agent callers may only target themselves on %s triggers", sourceKind), nil)
 		return "", MessageEventPayload{}, false
 	}
 	return normalized, resolved, true
@@ -699,17 +699,20 @@ func (s *Server) authorizeTriggerDispatchAgentAuthoring(
 	w http.ResponseWriter,
 	r *http.Request,
 	projectID string,
+	prevSourceKind string,
 	sourceKind string,
 	ep *store.WebhookEndpoint,
 	spec *TriggerActionSpec,
 	ceiling store.EffectCeiling,
 	prov store.AuthorityProvenance,
-) (string, bool) {
+	prevPayload *DispatchAgentEventPayload,
+	pairingMode dispatchActionPairingMode,
+) (string, bool, dispatchRoleChangeCause, bool) {
 	ctx := r.Context()
 	identity := GetIdentityFromContext(ctx)
 	if identity == nil {
 		Unauthorized(w)
-		return "", false
+		return "", false, dispatchRoleCauseNone, false
 	}
 
 	dispatchPayload := DispatchAgentEventPayload{
@@ -746,15 +749,22 @@ func (s *Server) authorizeTriggerDispatchAgentAuthoring(
 	}
 	if err != nil {
 		InternalError(w)
-		return "", false
+		return "", false, dispatchRoleCauseNone, false
 	}
 
 	action := &dispatchAgentAction{srv: s}
+	var roleChanged bool
+	var roleChangeCause dispatchRoleChangeCause
 	authCtx := withDispatchAgentAuthoringOpts(ctx, dispatchAgentAuthoringOpts{
-		sourceKind: sourceKind,
-		endpoint:   ep,
-		ceiling:    &ceiling,
-		provenance: &prov,
+		sourceKind:     sourceKind,
+		prevSourceKind: prevSourceKind,
+		endpoint:       ep,
+		ceiling:        &ceiling,
+		provenance:     &prov,
+		prevPayload:    prevPayload,
+		pairingMode:    pairingMode,
+		outChanged:     &roleChanged,
+		outCause:       &roleChangeCause,
 	})
 	normalized, err := action.Validate(authCtx, identity, projectID, string(raw))
 	if err != nil {
@@ -762,145 +772,32 @@ func (s *Server) authorizeTriggerDispatchAgentAuthoring(
 		if errors.As(err, &ve) {
 			if ve.status == http.StatusUnauthorized {
 				Unauthorized(w)
-				return "", false
+				return "", false, dispatchRoleCauseNone, false
 			}
 			if ve.status == http.StatusForbidden && ve.reason != "" {
 				logAuthzDenial(r, identity, agentCreateResource(projectID), ActionCreate, ve.reason)
 			}
 			if ve.deniedBy != "" {
 				writeForbiddenDenialCause(w, ve.message, ve.deniedBy, ve.cause)
-				return "", false
+				return "", false, dispatchRoleCauseNone, false
 			}
 			writeError(w, ve.status, ve.code, ve.message, ve.details)
-			return "", false
+			return "", false, dispatchRoleCauseNone, false
 		}
 		slog.ErrorContext(ctx, "trigger dispatch_agent authoring failed", "project_id", projectID, "error", err)
 		InternalError(w)
-		return "", false
+		return "", false, dispatchRoleCauseNone, false
 	}
 
-	if sourceKind == store.TriggerSourceKindGitHub && spec.AckComment != nil {
-		if !s.authorizeGitHubCommentAuthoringPermission(w, r, projectID) {
-			return "", false
+	if spec.AckComment != nil {
+		if reg, ok := LookupTriggerSourceHub(sourceKind); ok && reg.AckComment != nil && reg.AckComment.AuthorizeAuthoring != nil {
+			if !reg.AckComment.AuthorizeAuthoring(w, r, s, projectID) {
+				return "", false, dispatchRoleCauseNone, false
+			}
 		}
 	}
 
-	return normalized, true
-}
-
-func (s *Server) authorizeGitHubCommentAuthoringPermission(
-	w http.ResponseWriter,
-	r *http.Request,
-	projectID string,
-) bool {
-	ctx := r.Context()
-	identity := GetIdentityFromContext(ctx)
-	if identity == nil {
-		Unauthorized(w)
-		return false
-	}
-	res := Resource{
-		Type:       permissions.ResourceGitHubTrigger,
-		ID:         projectID,
-		ParentType: permissions.ResourceProject,
-		ParentID:   projectID,
-	}
-	switch identity.Type() {
-	case "user", "dev", "federated_user":
-		userIdent, ok := identity.(UserIdentity)
-		if !ok || s.authzService == nil {
-			writeForbidden(w, "You don't have permission to post GitHub comments through triggers in this project")
-			return false
-		}
-		decision := s.authzService.Decide(ctx, AuthzRequest{
-			Principal:  principalContextForIdentity(userIdent),
-			Credential: credentialContextForIdentity(userIdent),
-			Resource:   res,
-			Action:     Action(permissions.ActionComment),
-			Permission: githubTriggerCommentPermission,
-		})
-		if !decision.Allowed {
-			logAuthzDenial(r, identity, res, Action(permissions.ActionComment), decision.Reason)
-			writeForbidden(w, "You don't have permission to post GitHub comments through triggers in this project")
-			return false
-		}
-		return true
-
-	case "agent":
-		// Design rev 1.12 §8.1: in Stage 3, github_trigger.comment has no agent
-		// scope, so agents cannot author github.comment triggers or ackComment.
-		logAuthzDenial(r, identity, res, Action(permissions.ActionComment), "agent callers cannot author github.comment triggers or ackComment")
-		writeForbidden(w, "Agent callers cannot author github.comment triggers or ackComment")
-		return false
-
-	default:
-		logAuthzDenial(r, identity, res, Action(permissions.ActionComment), "identity type may not author github.comment triggers")
-		writeForbidden(w, "")
-		return false
-	}
-}
-
-// authorizeTriggerGitHubCommentAuthoring enforces Stage 3 §7.1 / §8.1 authoring
-// checks for a github.comment trigger action: source must be github, caller must
-// hold github_trigger.comment (users via authz policy + UAT scope/boundary;
-// agents via AgentRoleFull + delegation ceiling), replyInThread requires
-// pull_request_review_comment match types, and githubCommentAction.Validate
-// compiles and bounds the template and checks the project's GitHub association.
-func (s *Server) authorizeTriggerGitHubCommentAuthoring(
-	w http.ResponseWriter,
-	r *http.Request,
-	projectID string,
-	sourceKind string,
-	matchTypes []string,
-	spec *TriggerActionSpec,
-) (string, bool) {
-	ctx := r.Context()
-	identity := GetIdentityFromContext(ctx)
-	if identity == nil {
-		Unauthorized(w)
-		return "", false
-	}
-	if sourceKind != store.TriggerSourceKindGitHub {
-		ValidationError(w, "github.comment action requires a github trigger source", nil)
-		return "", false
-	}
-	if !s.authorizeGitHubCommentAuthoringPermission(w, r, projectID) {
-		return "", false
-	}
-
-	if err := validateGitHubCommentReplyInThreadMatchTypes(spec.ReplyInThread, matchTypes); err != nil {
-		ValidationError(w, err.Error(), nil)
-		return "", false
-	}
-
-	raw, err := json.Marshal(GitHubCommentActionPayload{
-		Body:          spec.Body,
-		Target:        spec.Target,
-		ReplyInThread: spec.ReplyInThread,
-		UntrustedVars: spec.UntrustedVars,
-	})
-	if err != nil {
-		InternalError(w)
-		return "", false
-	}
-
-	action := s.newGitHubCommentFireAction()
-	normalized, err := action.Validate(ctx, identity, projectID, string(raw))
-	if err != nil {
-		switch {
-		case errors.Is(err, errGitHubCommentNotAssociated):
-			writeError(w, http.StatusConflict, ErrCodeGitHubNotAssociated,
-				"project does not have an authorized GitHub App association", nil)
-		case errors.Is(err, errGitHubCommentInvalid):
-			ValidationError(w, err.Error(), nil)
-		case errors.Is(err, store.ErrNotFound), errors.Is(err, store.ErrInvalidInput):
-			NotFound(w, "Project")
-		default:
-			writeErrorFromErr(w, err, "")
-		}
-		return "", false
-	}
-	return normalized, true
+	return normalized, roleChanged, roleChangeCause, true
 }
 
 // authorizeTriggerExecAuthoring validates a Stage 2 P8 exec trigger action

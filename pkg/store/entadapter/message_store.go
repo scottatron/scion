@@ -123,6 +123,7 @@ func entMessageToStore(e *ent.Message) *store.Message {
 		DispatchFailureReason: e.DispatchFailureReason,
 		HoldUntil:             timePtrUTC(e.HoldUntil),
 		HoldLaunchID:          derefString(e.HoldLaunchID),
+		HoldKind:              derefString(e.HoldKind),
 		NotReached:            derefString(e.NotReached),
 		NotReachedAt:          timePtrUTC(e.NotReachedAt),
 		ScheduledEventID:      derefString(e.ScheduledEventID),
@@ -279,6 +280,9 @@ func (s *MessageStore) CreateMessage(ctx context.Context, msg *store.Message) er
 		}
 		if msg.HoldLaunchID != "" {
 			create.SetHoldLaunchID(msg.HoldLaunchID)
+		}
+		if msg.HoldKind != "" {
+			create.SetHoldKind(msg.HoldKind)
 		}
 		if msg.NotReached != "" {
 			create.SetNotReached(msg.NotReached)
@@ -670,7 +674,12 @@ func (s *MessageStore) ListMessages(ctx context.Context, filter store.MessageFil
 
 	ascending := strings.EqualFold(opts.SortDir, "asc")
 
-	// Apply cursor-based keyset pagination.
+	// Apply cursor-based keyset pagination as a row-value comparison
+	// (created, id) > (?, ?) or (created, id) < (?, ?). Both SQLite (3.15+)
+	// and Postgres support row-value comparisons and use them to seek the
+	// composite (..., created, id) index directly, avoiding the walk-and-filter
+	// and post-ANALYZE MULTI-INDEX OR + TEMP B-TREE sort that the expanded
+	// OR form triggers on SQLite (ptone/scion#6590).
 	// The cursor is a self-contained base64-encoded string carrying (created, id).
 	// This avoids a DB round-trip and makes pagination resilient to message deletion.
 	if opts.Cursor != "" {
@@ -678,23 +687,20 @@ func (s *MessageStore) ListMessages(ctx context.Context, filter store.MessageFil
 		if err != nil {
 			return nil, fmt.Errorf("invalid cursor: %w", err)
 		}
+		op := " < "
 		if ascending {
-			query.Where(message.Or(
-				message.CreatedGT(cursorCreated),
-				message.And(
-					message.CreatedEQ(cursorCreated),
-					message.IDGT(cursorID),
-				),
-			))
-		} else {
-			query.Where(message.Or(
-				message.CreatedLT(cursorCreated),
-				message.And(
-					message.CreatedEQ(cursorCreated),
-					message.IDLT(cursorID),
-				),
-			))
+			op = " > "
 		}
+		query.Where(func(sel *entsql.Selector) {
+			createdCol := sel.C(message.FieldCreated)
+			idCol := sel.C(message.FieldID)
+			createdArg := timeArg(sel.Dialect(), cursorCreated)
+			sel.Where(entsql.P(func(b *entsql.Builder) {
+				b.WriteByte('(').WriteString(createdCol).WriteString(", ").WriteString(idCol).WriteByte(')').
+					WriteString(op).
+					WriteByte('(').Arg(createdArg).WriteString(", ").Arg(cursorID).WriteByte(')')
+			}))
+		})
 	}
 
 	// The keyset cursor and the ORDER BY use the raw created column so the

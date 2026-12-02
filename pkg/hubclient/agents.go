@@ -998,6 +998,7 @@ func (s *agentService) SendMessage(ctx context.Context, agentID string, message 
 type MessageResponse struct {
 	MessageID  string `json:"message_id"`
 	Status     string `json:"status"`
+	Held       bool   `json:"held,omitempty"`
 	Agent      string `json:"agent"`
 	AgentPhase string `json:"agent_phase"`
 	// Deferred is set when Status is "deferred": the recipient is
@@ -1058,6 +1059,11 @@ type SendMessageOptions struct {
 	// by the hub when the human sender has no pinned profile time zone
 	// (ptone/scion#10366).
 	ClientTimezone string
+	// ThreadRef carries a Google Chat thread resource name
+	// ("spaces/<space>/threads/<thread>") for user-authenticated scion-chat-app
+	// inbound messages.
+	// TODO(#9690): remove once scion-chat-app moves to broker-authenticated inbound.
+	ThreadRef string
 }
 
 // BroadcastOptions holds optional parameters for BroadcastMessageWithOptions.
@@ -1092,6 +1098,8 @@ func (s *agentService) SendStructuredMessageWithOptions(ctx context.Context, age
 		Mentions          []string                    `json:"mentions,omitempty"`
 		AttachmentIDs     []string                    `json:"attachment_ids,omitempty"`
 		ClientTimezone    string                      `json:"client_timezone,omitempty"`
+		// TODO(#9690): remove once scion-chat-app moves to broker-authenticated inbound.
+		ThreadRef string `json:"thread_ref,omitempty"`
 	}{
 		StructuredMessage: msg,
 		Interrupt:         opts.Interrupt,
@@ -1100,6 +1108,7 @@ func (s *agentService) SendStructuredMessageWithOptions(ctx context.Context, age
 		Mentions:          opts.Mentions,
 		AttachmentIDs:     opts.AttachmentIDs,
 		ClientTimezone:    opts.ClientTimezone,
+		ThreadRef:         opts.ThreadRef,
 	}
 	resp, err := s.c.post(ctx, s.agentPath(agentID)+"/message", body, nil)
 	if err != nil {
@@ -1171,8 +1180,6 @@ type OutboundMessageRequest struct {
 	Type            string            `json:"type,omitempty"`
 	Urgent          bool              `json:"urgent,omitempty"`
 	Attachments     []string          `json:"attachments,omitempty"`
-	Channel         string            `json:"channel,omitempty"`
-	ThreadID        string            `json:"thread_id,omitempty"`
 	Metadata        map[string]string `json:"metadata,omitempty"`
 	ConversationID  string            `json:"conversation_id,omitempty"`
 	ConversationRef string            `json:"conversation_ref,omitempty"`

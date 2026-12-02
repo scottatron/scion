@@ -101,6 +101,30 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 		Reason: "the route answers 404 while the hub.github_extra_repos experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives DELETE with project- and hub-boundary UATs carrying and lacking project:update",
 		Pin:    "TestGitHubExtraRepos_ScopedTokens",
 	},
+	{OperationID: "project.github.read", Method: "GET", Pattern: "/api/v1/projects/{id}/git/ssh-key"}: {
+		Reason: "the route answers 404 while the git.project_ssh_key experiment is off, as in this fixture, so the admitting token cannot reach the handler here. Dedicated tests enable the experiment and cover project-read and project-admin authz",
+		Pin:    "TestProjectGitSSHKey_AuthzNonAdminCannotMutate",
+	},
+	{OperationID: "project.github.read", Method: "GET", Pattern: "/api/v1/projects/{id}/git/ssh-known-hosts"}: {
+		Reason: "the route answers 404 while the git.project_ssh_key experiment is off, as in this fixture, so the admitting token cannot reach the handler here. Dedicated tests enable the experiment and cover project-read and project-admin authz",
+		Pin:    "TestProjectGitSSHKey_AuthzNonAdminCannotMutate",
+	},
+	{OperationID: "project.github.write", Method: "PUT", Pattern: "/api/v1/projects/{id}/git/ssh-key"}: {
+		Reason: "the route answers 404 while the git.project_ssh_key experiment is off, as in this fixture, so the admitting token cannot reach the handler here. Dedicated tests enable the experiment and cover project-admin authz",
+		Pin:    "TestProjectGitSSHKey_AuthzNonAdminCannotMutate",
+	},
+	{OperationID: "project.github.write", Method: "DELETE", Pattern: "/api/v1/projects/{id}/git/ssh-key"}: {
+		Reason: "the route answers 404 while the git.project_ssh_key experiment is off, as in this fixture, so the admitting token cannot reach the handler here. Dedicated tests enable the experiment and cover project-admin authz",
+		Pin:    "TestProjectGitSSHKey_AuthzNonAdminCannotMutate",
+	},
+	{OperationID: "project.github.write", Method: "PUT", Pattern: "/api/v1/projects/{id}/git/ssh-known-hosts"}: {
+		Reason: "the route answers 404 while the git.project_ssh_key experiment is off, as in this fixture, so the admitting token cannot reach the handler here. Dedicated tests enable the experiment and cover project-admin authz",
+		Pin:    "TestProjectGitSSHKey_AuthzNonAdminCannotMutate",
+	},
+	{OperationID: "project.github.write", Method: "POST", Pattern: "/api/v1/projects/{id}/git/ssh-known-hosts/scan"}: {
+		Reason: "the route answers 404 while the git.project_ssh_key experiment is off, as in this fixture, so the admitting token cannot reach the handler here. Dedicated tests enable the experiment and cover project-admin authz",
+		Pin:    "TestProjectGitSSHKey_AuthzNonAdminCannotMutate",
+	},
 	{OperationID: "role.binding.effectivepermissions", Method: "GET", Pattern: "/api/v1/admin/effective-permissions"}: {
 		Reason: "the route answers 404 while the hub.effective_permissions experiment is off, as in this fixture, so the admitting token cannot reach the handler here. The dedicated test enables the experiment and drives GET and HEAD with hub- and project-boundary tokens carrying and lacking role_binding:read",
 		Pin:    "TestAdminEffectivePermissions_ScopedTokens",
@@ -272,6 +296,10 @@ var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
 	{OperationID: "project.systemoneinstances.available", Method: "GET", Pattern: "/api/v1/projects/{id}/system-one/available-instances"}: {
 		Reason: "404 while hub.system_one or hub.message_policies is off in this fixture, and discovery reuses authorizeProjectSystemOneManage (active project owner/admin or unscoped local hub admin); the dedicated test enables both experiments and drives the full credential and role matrix",
 		Pin:    "TestProjectSystemOneAvailableInstances_AuthzAndNoSecretLeakage",
+	},
+	{OperationID: "project.systemone.evaluate", Method: "POST", Pattern: "/api/v1/projects/{id}/system-one/evaluations"}: {
+		Reason: "404 while hub.system_one or hub.system_one_evaluate is off in this fixture; the dedicated test enables both experiments and drives session, project/hub/other-project UAT, and same/other-project agent callers",
+		Pin:    "TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate",
 	},
 	{OperationID: "project.messagepolicy.read", Method: "GET", Pattern: "/api/v1/projects/{id}/message-policies"}: {
 		Reason: "the route answers 404 while the hub.message_policies experiment is off, as in this fixture; the dedicated test enables the experiment and drives the full §4 credential matrix across session, dev, project/hub/other-project UATs, member, viewer, agent, delegated/broker/hub-delivery/federation/visitor, and hub admin",
@@ -1538,6 +1566,8 @@ var agentProjectReadFixturePending = map[liveInventoryKey]string{
 	{"schedule.event.read", http.MethodGet, "/api/v1/projects/{projectId}/scheduled-events/{id}/output"}: "requires an exec-type scheduled event with captured output and live agent:attach on the target agent",
 	{"project.messagepolicy.read", http.MethodGet, "/api/v1/projects/{id}/message-policies"}:             "answers 404 while hub.message_policies experiment is off in the bearer-matrix fixture",
 	{"project.messagepolicy.read", http.MethodGet, "/api/v1/projects/{id}/message-policies/{policyId}"}:  "answers 404 while hub.message_policies experiment is off in the bearer-matrix fixture",
+	{"project.github.read", http.MethodGet, "/api/v1/projects/{id}/git/ssh-key"}:                         "answers 404 while git.project_ssh_key experiment is off in the bearer-matrix fixture",
+	{"project.github.read", http.MethodGet, "/api/v1/projects/{id}/git/ssh-known-hosts"}:                 "answers 404 while git.project_ssh_key experiment is off in the bearer-matrix fixture",
 }
 
 // agentProjectReadPositiveAdmitted reports whether rec represents a valid

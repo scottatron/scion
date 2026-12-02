@@ -297,7 +297,9 @@ func TestUATIntrinsic_CeilingReadersUseHopCeiling(t *testing.T) {
 			"checkRecordedTriggerCreateAuthority": true, // deferred trigger ceiling: not a token hop (M1 pre-egress)
 		},
 		"childRoleWithinCeiling": {
-			"planAgentDelegatorReissue": true, // an agent parent's ceiling (agentRowEffectCeiling)
+			"planAgentDelegatorReissue":             true, // an agent parent's ceiling (agentRowEffectCeiling)
+			"BackfillInstallationTriggerAgentRoles": true, // deferred trigger ceiling (tr.AuthorityCeiling): not a token hop; only lowers: min(stored/requested, recorded ceiling, live caps), never raises (proved by the §4.2/O2 cap tests)
+			"effectiveDispatchAgentRole":            true, // deferred trigger ceiling (tr.AuthorityCeiling): not a token hop; only lowers: min(stored/requested, recorded ceiling, live caps), never raises (proved by the §4.2/O2 cap tests)
 		},
 		// No exceptions: every caller passes uatHopEffectCeiling inline, so
 		// missingRoleSelectors (below) always reads a hop ceiling.
@@ -633,7 +635,7 @@ func TestUATIntrinsic_LaunchMaterialStrictWalk(t *testing.T) {
 	ctx := context.Background()
 
 	h := hdIdentity(t, m.authz, m.agent.ID)
-	for _, p := range LaunchDeliveryCensusPermissions {
+	for _, p := range LaunchDeliveryCensusPermissionIDs() {
 		o := m.authz.hubDeliveryChainAdmission(ctx, h, p, m.agent.ID, nil)
 		assert.True(t, o.ok, "%s passes the strict admission: %s", p, o.reason)
 		assert.True(t, o.uatIntrinsic, p)
@@ -732,7 +734,7 @@ func TestUATIntrinsic_PreExistingDescendantWithheld(t *testing.T) {
 	parent := m.authz.hubDeliveryChainAdmission(ctx, hdIdentity(t, m.authz, p), "env_var.deliver", p, nil)
 	require.True(t, parent.ok, "control: the token-created parent is delivered; reason %q", parent.reason)
 
-	for _, perm := range LaunchDeliveryCensusPermissions {
+	for _, perm := range LaunchDeliveryCensusPermissionIDs() {
 		strict := m.authz.hubDeliveryChainAdmission(ctx, hdIdentity(t, m.authz, m.agent.ID), perm, m.agent.ID, nil)
 		require.False(t, strict.ok, "%s", perm)
 		assert.Equal(t, DenyCauseCeilingEffectExceeded, strict.cause, "%s: reason %q", perm, strict.reason)
@@ -758,7 +760,7 @@ func TestUATIntrinsic_PreExistingDescendantWithheld(t *testing.T) {
 	hdAgent(t, m.store, fresh, m.agent.ProjectID, []string{m.projectOwnerID, p})
 	hdEdge(t, m.store, store.DelegationPrincipalAgent, p, fresh, m.agent.ProjectID,
 		withBoundedCeiling("agent.read", "secret.deliver", "env_var.deliver", "skill_injection.deliver"))
-	for _, perm := range LaunchDeliveryCensusPermissions {
+	for _, perm := range LaunchDeliveryCensusPermissionIDs() {
 		o := m.authz.hubDeliveryChainAdmission(ctx, hdIdentity(t, m.authz, fresh), perm, fresh, nil)
 		assert.True(t, o.ok, "%s: an edge that carries deliver is delivered; reason %q", perm, o.reason)
 	}

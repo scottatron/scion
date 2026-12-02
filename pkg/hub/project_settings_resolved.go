@@ -375,9 +375,25 @@ var resolvedSettingDescriptors = map[string]resolvedSettingDescriptor{
 		path:              []string{"default_agent_role"},
 		absentWhenMissing: false,
 	},
+	projectSettingDefaultInstallationAgentRole: {
+		source:            hubSourceAgentDefaults,
+		path:              []string{"default_installation_agent_role"},
+		absentWhenMissing: false,
+	},
 
 	// Usage / token budget policy
 	projectSettingUsageUnmeasuredPolicy: {
+		source: hubSourceNone,
+	},
+
+	// Standalone System One evaluation opt-in (project-only, no hub default)
+	projectSettingSystemOneEvaluation: {
+		source: hubSourceNone,
+	},
+	projectSettingSystemOneEvaluationInstances: {
+		source: hubSourceNone,
+	},
+	projectSettingSystemOneEvaluationDefaultInstance: {
 		source: hubSourceNone,
 	},
 }

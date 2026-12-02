@@ -111,6 +111,8 @@ var layer0Prefixes = []string{
 	"server.hub.membership_sweep_report_only",
 	// Missing-container reconcile grace — read into ServerConfig at startup.
 	"server.hub.missing_agent_grace",
+	// Ready-hold TTL for messages awaiting harness readiness — read into ServerConfig at startup.
+	"server.hub.message_ready_hold",
 	// Conduit relay and grant settings — the relay, its internal listener and
 	// peer auth are built at startup.
 	"server.hub.conduit",
@@ -416,7 +418,7 @@ func extractAgentDefaults(k *koanf.Koanf) (json.RawMessage, error) {
 	fields := []string{"default_template", "default_harness_config", "default_max_turns",
 		"default_max_model_calls", "default_max_duration", "default_resources",
 		"default_model", "default_thinking_level",
-		"default_max_agent_role", "default_agent_role",
+		"default_max_agent_role", "default_agent_role", "default_installation_agent_role",
 		"default_runtime_broker", "default_timezone",
 		"default_gcp_identity_mode", "default_gcp_identity_service_account_id"}
 	for _, f := range fields {

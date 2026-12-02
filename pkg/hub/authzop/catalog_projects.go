@@ -407,7 +407,7 @@ var projectOperations = []OperationSpec{
 	{
 		ID:          "project.visitors.add",
 		Domain:      "project.visitors",
-		Description: "Grant a user of a trusted issuer visitor access to a project by email; creates the federated account in status pending when none exists",
+		Description: "Grant a user or registered workload of a trusted issuer visitor access to a project by email or {issuer, subject}; the email form creates the federated account in status pending when none exists, while the subject form requires an existing active workload account and never creates an account",
 		EntryPoints: []EntryPoint{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/visitors", Method: "POST"},
 		},
@@ -420,7 +420,7 @@ var projectOperations = []OperationSpec{
 		DelegationDescription: "The actor must hold every permission of the project-visitor role on the project (an unscoped local platform admin passes)",
 		Governance: &GovernancePolicy{
 			Kind:        GovernancePeerSuperior,
-			Description: "Holders of project.manage_visitors (project owners and admins, and hub admins) grant visitor access; granting also needs every permission of the project-visitor role on the project. A visitor holds no management authority. The issuer must be trusted with allow_visitor_grants and the email must pass its allowed_emails and allowed_domains.",
+			Description: "Holders of project.manage_visitors (project owners and admins, and hub admins) grant visitor access; granting also needs every permission of the project-visitor role on the project. A visitor holds no management authority. Both forms are gated by federation.project_visitors. For the email form, the issuer must be trusted with allow_visitor_grants and the email must pass its allowed_emails and allowed_domains. For the subject form, (issuer, subject) must already be registered as an active workload account via hub.federatedworkloads.register.",
 		},
 		AuthorityEval: AuthorityEvalNone,
 		Invariants: []Invariant{
@@ -429,7 +429,7 @@ var projectOperations = []OperationSpec{
 		AuditObligation: &AuditObligation{
 			EventType:     "project_visitor_grant",
 			ContextFields: []string{"actor_id", "project_id"},
-			AfterFields:   []string{"visitor_id", "issuer", "email", "not_before", "expires_at"},
+			AfterFields:   []string{"visitor_id", "principal", "issuer", "email (person form only)", "subject", "not_before", "expires_at"},
 			Atomic:        true,
 		},
 		DenialCodes: []DenialCode{DenialForbidden, DenialCredentialInsufficient, DenialPrincipalIneligible, DenialConflict},
@@ -437,6 +437,7 @@ var projectOperations = []OperationSpec{
 			{Package: "pkg/hub", Function: "TestProjectVisitors_AddListRemove"},
 			{Package: "pkg/hub", Function: "TestProjectVisitors_GrantNeedsEveryVisitorPermission"},
 			{Package: "pkg/hub", Function: "TestProjectVisitors_AuditFailureLeavesNoChange"},
+			{Package: "pkg/hub", Function: "TestProjectVisitorGrant_SubjectFormAndMarkerSuppression"},
 		},
 		Bearer: SessionOnly(ReasonGovernancePending),
 	},
@@ -1416,7 +1417,7 @@ var projectOperations = []OperationSpec{
 		},
 		Bearer: AdmitOn(BearerTargetProjectPath, BearerBoundaryProject, BearerBoundaryHub),
 		DelegationDescription: "Authoring a trigger records the author's initiator attribution and frozen effect ceiling (triggerRevisionAuthorityCeiling) on the trigger row. " +
-			"A message trigger grants no authority; a dispatch_agent trigger requires agent.create and CanDelegate within the caller's role ceiling and creates agents bounded by the recorded principal's current authority and frozen ceiling; a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents are refused because github_trigger.comment has no agent scope)",
+			"A message trigger grants no authority; a dispatch_agent trigger requires agent.create and CanDelegate within the caller's role ceiling and creates agents bounded by the recorded principal's current authority and frozen ceiling (when agentRole is omitted and resolved githubToken is installation, the role resolves via the installation default ladder — project setting defaultInstallationAgentRole (projectSettingDefaultInstallationAgentRole), then hub agent_defaults.default_installation_agent_role, then baseline — capped by existing ceilings and stored with agentRoleSource); a github.comment action or a dispatch_agent action with ackComment requires github_trigger.comment (users only in Stage 3; agents are refused because github_trigger.comment has no agent scope)",
 	},
 	{
 		ID:          "trigger.update",
@@ -2753,6 +2754,39 @@ var projectOperations = []OperationSpec{
 			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub}, Pin: "TestProjectSystemOneAvailableInstances_AuthzAndNoSecretLeakage"},
 	},
 	{
+		ID:          "project.systemone.evaluate",
+		Domain:      "project",
+		Description: "Run a standalone System One rule evaluation against an opted-in project's hub-credentialed provider instance (ptone/scion#10138; 404 unless both hub.system_one and hub.system_one_evaluate are on; project opt-in and caller-kind policy enforced on top of system_one.evaluate)",
+		EntryPoints: []EntryPoint{
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/system-one/evaluations", Method: "POST"},
+		},
+		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
+		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT, CredentialAgentJWT},
+		ResourceResolver: "project-from-url",
+		BasePermission:   "system_one.evaluate",
+		Effects:          []SecurityEffect{EffectEmitExternal},
+		DelegationKind:   DelegationNone,
+		AuthorityEval:    AuthorityEvalNone,
+		ExternalPolicy: &ExternalEffectPolicy{
+			DeliveryMode:   DeliveryAtLeastOnce,
+			FailureMode:    FailureFailOperation,
+			IdempotencyKey: "ephemeral standalone evaluation invocation (stateless; no automatic retries)",
+			RetryPolicy:    "single bounded evaluation within server.hub.system_one.max_eval_time",
+			AuthBeforeEmit: true,
+		},
+		AuditObligation: &AuditObligation{
+			EventType:              "system_one.evaluate",
+			ContextFields:          []string{"project_id", "caller_id", "caller_kind"},
+			AfterFields:            []string{"eval_id", "instance_name", "result_class", "usage"},
+			Atomic:                 false,
+			NonAtomicJustification: "Stateless outbound provider evaluation mutates no hub database state; content-free structured audit event (event_type=system_one_evaluation, audit_action=system_one.evaluate) and usage metrics are emitted after evaluation",
+		},
+		DenialCodes: []DenialCode{DenialForbidden, DenialRateLimited, DenialResourceNotFound},
+		TestRefs:    []TestRef{{Package: "pkg/hub", Function: "TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate"}},
+		Bearer: BearerDisposition{Kind: BearerAdmit, Target: BearerTargetProjectPath,
+			Boundaries: []BearerBoundary{BearerBoundaryProject, BearerBoundaryHub}, Pin: "TestProjectSystemOneEvaluate_StubAuthzAndExperimentGate"},
+	},
+	{
 		ID:          "project.messagepolicy.read",
 		Domain:      "project",
 		Description: "List or read a project's configured message policies and surface coverage declaration (ptone/scion#8047; 404 while hub.message_policies is off)",
@@ -2994,6 +3028,8 @@ var projectOperations = []OperationSpec{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/github-status", Method: "GET"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/github-permissions", Method: "GET"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/git-identity", Method: "GET"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/git/ssh-key", Method: "GET"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/git/ssh-known-hosts", Method: "GET"},
 		},
 		Principals:       []PrincipalKind{PrincipalUser, PrincipalAgent},
 		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT, CredentialAgentJWT},
@@ -3074,6 +3110,10 @@ var projectOperations = []OperationSpec{
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/github-extra-repos", Method: "DELETE"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/git-identity", Method: "PUT"},
 			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/git-identity", Method: "DELETE"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/git/ssh-key", Method: "PUT"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/git/ssh-key", Method: "DELETE"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/git/ssh-known-hosts", Method: "PUT"},
+			{Kind: EntryPointHTTPRoute, Pattern: "/api/v1/projects/{id}/git/ssh-known-hosts/scan", Method: "POST"},
 		},
 		Principals:       []PrincipalKind{PrincipalUser},
 		Credentials:      []CredentialKind{CredentialSessionJWT, CredentialScopedUAT},

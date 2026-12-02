@@ -264,6 +264,9 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 		if agent.DeletedAt.IsZero() {
 			s.events.PublishAgentStatus(ctx, agent)
 			s.logAgentErrorPhaseEntry(before, agent, errorPhaseSourceAgentStatus)
+			if before != nil && !agentAcceptsInput(before) && agentAcceptsInput(agent) {
+				s.scheduleHeldMessageRedrive(agent.ID)
+			}
 		}
 	} else {
 		s.agentLifecycleLog.Warn("Failed to fetch agent for status event", "agent_id", id, "error", err)
@@ -2170,7 +2173,7 @@ func (s *Server) handleStopAllAgents(w http.ResponseWriter, r *http.Request, pro
 			defer func() {
 				if r := recover(); r != nil {
 					s.lifecycleLogger().Error("stop-all: recovered panic stopping agent",
-						"agent_id", agent.ID, "panic", fmt.Sprint(r))
+						"agent_id", agent.ID, "panic_type", fmt.Sprintf("%T", r))
 					mu.Lock()
 					results = append(results, stopAllResult{
 						ID:     agent.ID,

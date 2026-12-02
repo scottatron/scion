@@ -356,6 +356,10 @@ type ServerConfig struct {
 	// existing preempted or evicted exit reason is kept) (default: 3 minutes,
 	// minimum: 1 minute; lower values use the default).
 	MissingAgentGrace time.Duration
+	// MessageReadyHold bounds how long a message held awaiting agent harness
+	// readiness (hold_kind=ready) waits before expiring to failed.
+	// Default: 5 minutes (ptone/scion#10319).
+	MessageReadyHold time.Duration
 	// AutoSuspendStalled controls whether stalled agents are automatically
 	// suspended (container stopped, phase set to "suspended"). Default: false.
 	AutoSuspendStalled bool
@@ -1911,14 +1915,14 @@ type RemoteCreateAgentRequest struct {
 	// request (hub-side only, never sent). The dispatch signs it for the
 	// request's run and records its credential before setting AgentToken.
 	tokenGrant *AgentTokenGrant
-	// projectGitRemote is the project's recorded git remote, githubAppToken
-	// the App installation token minted for the agent's own project in this
-	// dispatch, and noAuthProjectToken the project-scope GITHUB_TOKEN the
+	// projectGitRemote is the project's recorded git remote, projectBoundTokens
+	// are the own-project tokens minted by registered CredentialInjectors in
+	// this dispatch, and noAuthProjectToken the project-scope GITHUB_TOKEN the
 	// no-auth path put into ResolvedEnv ("" when none); hub-side only, never
 	// sent. restrictCreateRequestTokenRemote decides the token remote from
 	// them.
 	projectGitRemote   string
-	githubAppToken     string
+	projectBoundTokens []string
 	noAuthProjectToken string
 	// CreatorName is the human-readable identity of who created this agent.
 	// Injected as the SCION_CREATOR environment variable in the agent container.
@@ -2517,6 +2521,11 @@ type Server struct {
 	// scion.hub.broker.conversion_plan_dropped. It counts only; no
 	// snapshot content is kept.
 	conversionPlanDrops atomic.Int64
+
+	// triggerInstallationRoleFallbackCount counts how many times dispatchAgentAction.Authorize
+	// resolved an empty agentRole on an installation-token trigger via the fire-time fallback
+	// (ptone/scion#9837 §4.1).
+	triggerInstallationRoleFallbackCount atomic.Int64
 	// conduitStreamRenewer is the renewal path of relay-held streams
 	// (conduit_renewal.go); nil until StartConduitExternal installs it.
 	conduitStreamRenewer atomic.Pointer[conduitStreamRenewer]
@@ -2877,6 +2886,16 @@ type Server struct {
 	// in-memory and per Hub replica (N replicas allow N*30/min aggregate).
 	messagePolicyTestLimiter *keysRateLimiter
 
+	// Standalone System One evaluation limiters and OTel metrics
+	// (ptone/scion#10138, design §§4.9, 4.10, D4–D5):
+	//   - per caller (principal type + ID + project): 30/min, burst 10
+	//   - per project standalone total: 60/min
+	//   - per project standalone concurrency: 1 per Hub replica
+	systemOneEvalCallerLimiter  *keysRateLimiter
+	systemOneEvalProjectLimiter *keysRateLimiter
+	systemOneEvalConcurrency    *systemOneEvalConcurrencyLimiter
+	systemOneEvalMetrics        atomic.Pointer[OTelSystemOneEvaluateMetrics]
+
 	// In-memory idempotency cache for chat message sends (#1055).
 	// Keyed by senderID:idempotencyKey with a 5-minute TTL.
 	chatIdempotency *ChatIdempotencyCache
@@ -2943,6 +2962,13 @@ type Server struct {
 	// resolved at startup (signingKeySource). Labels only, never keys.
 	signingKeySourcesMu sync.Mutex
 	signingKeySources   map[string]string
+
+	// signingKeyBootstrapOnce snapshots once per Server instance whether no
+	// hub signing keys existed yet before ensureSigningKey generated any
+	// (genuine first boot). Cached so subsequent signing-key initializations
+	// during the same first boot still see first-boot status.
+	signingKeyBootstrapOnce    sync.Once
+	signingKeyInitialBootstrap bool
 
 	// signingNotReadyLogged is set once /readyz has logged that the
 	// keyring's signing ring cannot issue (signingNotReadyReason).
@@ -3231,6 +3257,11 @@ type Server struct {
 	// (tests only). nil uses remotefetch (NetworkVetted hosted, NetworkSystem
 	// workstation).
 	skillGitHubDoer githubfetch.Doer
+
+	// sshKeyScanDialFn overrides the TCP dialer used by POST .../git/ssh-known-hosts/scan
+	// (tests only). nil uses remotefetch.DialTCP (NetworkVetted hosted,
+	// NetworkSystem workstation).
+	sshKeyScanDialFn func(ctx context.Context, host string, port int) (net.Conn, error)
 
 	// templateDrift holds the caches and optional test seams for the Hub-side
 	// template drift check at agent creation (template_drift.go).
@@ -3916,6 +3947,9 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	srv.keysPrincipalLimiter = newKeysRateLimiter(agentkeys.PrincipalProjectRateLimit, agentkeys.PrincipalProjectBurst)
 	srv.keysTargetLimiter = newKeysRateLimiter(agentkeys.TargetRateLimit, agentkeys.TargetBurst)
 	srv.messagePolicyTestLimiter = newKeysRateLimiter(messagePolicyTestRatePerSecond, messagePolicyTestBurst)
+	srv.systemOneEvalCallerLimiter = newKeysRateLimiter(systemOneEvalCallerRatePerSecond, systemOneEvalCallerBurst)
+	srv.systemOneEvalProjectLimiter = newKeysRateLimiter(systemOneEvalProjectRatePerSecond, systemOneEvalProjectBurst)
+	srv.systemOneEvalConcurrency = newSystemOneEvalConcurrencyLimiter(systemOneEvalProjectMaxConcurrency)
 
 	ctx := context.Background()
 
@@ -4352,10 +4386,12 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	// system row: such a row would be treated as a custom role.
 	builtInMembershipRoleRowsNotSystem(ctx, s)
 
-	// PG1: Seed the hub-members group and a system-scoped RoleBinding of the
-	// hub-member role to that group. This replaces ~13 individual seeded policies
-	// and the hub-member-create-projects policy with a single role binding.
-	seedDefaultGroupsAndBindings(ctx, s)
+	// PG1: Seed the hub-members group, migrate any legacy per-user
+	// SystemDefaultRoleCreatedBy bindings, and reconcile the hub-members
+	// system-scope RoleBinding to the configured default_user_role (or built-in
+	// hub-member).
+	startupDefaultRole, startupCustomDefaultEnabled := startupDefaultUserRoleConfig(ctx, s, srv, cfg.DefaultUserRole)
+	seedDefaultGroupsAndBindingsWithDefaultRole(ctx, s, startupDefaultRole, startupCustomDefaultEnabled)
 
 	// Seed system limit definitions for the quota/limits subsystem (Phase 2B).
 	// Shipped with unlimited defaults (DefaultValue=0) per sponsor decision OQ-2.
@@ -4396,7 +4432,6 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	// ReconcileStartupAdminBindings after operational settings (DB +
 	// SCION_SEED_*) have been applied and before serving requests.
 	if !cfg.DeferAdminReconciliation {
-		startupDefaultRole, startupCustomDefaultEnabled := startupDefaultUserRoleConfig(ctx, s, srv, cfg.DefaultUserRole)
 		if demotionSafe, err := reconcileSuperAdminBindings(ctx, s, cfg.AdminEmails, startupDefaultRole, startupCustomDefaultEnabled); err != nil {
 			slog.Error("failed to reconcile super-admin bindings — revocation may be incomplete", "error", err)
 		} else {
@@ -4730,6 +4765,7 @@ func New(cfg ServerConfig, s store.Store) (_ *Server, retErr error) {
 	if err := registerRuleConsumers(srv); err != nil {
 		return nil, fmt.Errorf("rule engine consumers: %w", err)
 	}
+	srv.runMessagePolicyStartupCleanup(context.Background())
 	if err := srv.initMessagePolicyGate(); err != nil {
 		return nil, fmt.Errorf("message policy gate: %w", err)
 	}
@@ -5093,15 +5129,28 @@ func (s *Server) ensureSigningKeyWithSource(ctx context.Context, keyName string,
 		return nil, "", fmt.Errorf("refusing to generate a new signing key %q: RequireStableSigningKey is set and no existing key was found "+
 			"(generating one would invalidate all live agent/user tokens); provide a SharedSigningSecret or pre-provision the key", keyName)
 	}
-	if hasSecretBackend {
-		slog.Error("ensureSigningKey: no existing signing key found despite a configured secret backend; generating a NEW key — ALL previously issued tokens are now INVALID",
+	// Snapshot whether any hub signing keys already exist before this startup
+	// generates or persists any, so genuine first-boot generation of all
+	// startup signing keys is distinguishable from regenerating a key on an
+	// existing hub. Only applies when the local DB is authoritative (never for
+	// GCP Secret Manager, where a DB reset can leave existing keys in SM), and
+	// only checked when a missing key is actually about to be generated.
+	isFirstBoot := !isGCPBackend && s.isInitialSigningKeyBootstrap(ctx)
+	if isFirstBoot {
+		slog.Info("ensureSigningKey: no signing keys stored yet (first boot); generating initial signing key",
 			"key", keyName,
 			"hub_id", hubID,
-			"hint", "set a SharedSigningSecret (SESSION_SECRET) or pin a stable HubID so signing keys persist across restarts/redeploys",
 		)
+	} else {
+		if hasSecretBackend {
+			slog.Error("ensureSigningKey: no existing signing key found despite a configured secret backend; generating a NEW key — ALL previously issued tokens are now INVALID",
+				"key", keyName,
+				"hub_id", hubID,
+				"hint", "set a SharedSigningSecret (SESSION_SECRET) or pin a stable HubID so signing keys persist across restarts/redeploys",
+			)
+		}
+		slog.Warn("Signing key not found in any source, generating new key", "key", keyName, "hub_id", hubID)
 	}
-
-	slog.Warn("Signing key not found in any source, generating new key", "key", keyName, "hub_id", hubID)
 	newKey := make([]byte, 32)
 	if _, err := rand.Read(newKey); err != nil {
 		return nil, "", fmt.Errorf("failed to generate random signing key: %w", err)
@@ -5150,6 +5199,38 @@ func (s *Server) ensureSigningKeyWithSource(ctx context.Context, keyName string,
 	}
 
 	return newKey, signingKeySourceGenerated, nil
+}
+
+// isInitialSigningKeyBootstrap reports whether no hub signing or internal
+// infrastructure keys existed in the store when this Server instance began
+// resolving signing keys (genuine first boot on a DB-backed hub). Always
+// returns false for GCP Secret Manager backends because GCPBackend.List reads
+// only the local database and cannot rule out existing keys in Secret Manager
+// after a database reset. The result is snapshotted once per Server instance
+// using the first ensureSigningKey caller's context (startup callers run first;
+// any lookup or context error fails closed to false) so that generating the
+// first key during startup does not cause subsequent startup keys in the same
+// boot to log a spurious token-invalidation error.
+func (s *Server) isInitialSigningKeyBootstrap(ctx context.Context) bool {
+	if _, isGCPBackend := s.secretBackend.(*secret.GCPBackend); isGCPBackend {
+		return false
+	}
+	s.signingKeyBootstrapOnce.Do(func() {
+		if s.store == nil {
+			return
+		}
+		secrets, err := s.store.ListSecrets(ctx, store.SecretFilter{Scope: store.ScopeHub})
+		if err != nil {
+			return
+		}
+		for _, sec := range secrets {
+			if sec.SecretType == store.SecretTypeInternal || isInfraBackup(sec.Key, store.ScopeHub) {
+				return
+			}
+		}
+		s.signingKeyInitialBootstrap = true
+	})
+	return s.signingKeyInitialBootstrap
 }
 
 // syncSigningKeyToBackend syncs a signing key (found in SQLite) to the secret backend
@@ -5887,12 +5968,17 @@ func (s *Server) ReconcileStartupAdminBindings(ctx context.Context) {
 	if s.store == nil {
 		return
 	}
+	defaultRole := s.DefaultUserRole()
+	customDefaultEnabled := s.experimentEnabled(experiments.CustomDefaultUserRole)
+	if group, err := s.store.GetGroupBySlug(ctx, hubMembersSlug); err == nil && group != nil {
+		seedHubMemberRoleBinding(ctx, s.store, group.ID, defaultRole, customDefaultEnabled)
+	}
 	demotionSafe, err := reconcileSuperAdminBindings(
 		ctx,
 		s.store,
 		s.AdminEmails(),
-		s.DefaultUserRole(),
-		s.experimentEnabled(experiments.CustomDefaultUserRole),
+		defaultRole,
+		customDefaultEnabled,
 	)
 	if err != nil {
 		slog.Error("failed to reconcile super-admin bindings — revocation may be incomplete", "error", err)
@@ -7301,19 +7387,20 @@ type DispatchAgentAckComment struct {
 // Schedules accept only agentName, template, task, branch, and noAuth; the
 // remaining fields are trigger-only and refused for schedules at authoring.
 type DispatchAgentEventPayload struct {
-	AgentName     string                   `json:"agentName,omitempty"`
-	NameConflict  string                   `json:"nameConflict,omitempty"`
-	Template      string                   `json:"template,omitempty"`
-	Task          string                   `json:"task,omitempty"`
-	Branch        string                   `json:"branch,omitempty"`
-	Labels        map[string]string        `json:"labels,omitempty"`
-	Ephemeral     bool                     `json:"ephemeral,omitempty"`
-	GithubToken   string                   `json:"githubToken,omitempty"`
-	AgentRole     string                   `json:"agentRole,omitempty"`
-	ReuseMessage  string                   `json:"reuseMessage,omitempty"`
-	AckComment    *DispatchAgentAckComment `json:"ackComment,omitempty"`
-	UntrustedVars []string                 `json:"untrustedVars,omitempty"`
-	NoAuth        bool                     `json:"noAuth,omitempty"`
+	AgentName       string                   `json:"agentName,omitempty"`
+	NameConflict    string                   `json:"nameConflict,omitempty"`
+	Template        string                   `json:"template,omitempty"`
+	Task            string                   `json:"task,omitempty"`
+	Branch          string                   `json:"branch,omitempty"`
+	Labels          map[string]string        `json:"labels,omitempty"`
+	Ephemeral       bool                     `json:"ephemeral,omitempty"`
+	GithubToken     string                   `json:"githubToken,omitempty"`
+	AgentRole       string                   `json:"agentRole,omitempty"`
+	AgentRoleSource string                   `json:"agentRoleSource,omitempty"`
+	ReuseMessage    string                   `json:"reuseMessage,omitempty"`
+	AckComment      *DispatchAgentAckComment `json:"ackComment,omitempty"`
+	UntrustedVars   []string                 `json:"untrustedVars,omitempty"`
+	NoAuth          bool                     `json:"noAuth,omitempty"`
 }
 
 // applyScheduledProjectDefaultGCPIdentity is the scheduler-path twin of the
@@ -7813,8 +7900,8 @@ func (s *Server) runScheduleFire(ctx context.Context, log *slog.Logger, sched st
 		defer func() {
 			if r := recover(); r != nil {
 				panicked = true
-				errMsg = fmt.Sprintf("handler panicked: %v", r)
-				log.Error("schedule-evaluator: event handler panicked", "panic", r)
+				errMsg = "handler panicked"
+				log.Error("schedule-evaluator: event handler panicked", "panic_type", fmt.Sprintf("%T", r))
 			}
 		}()
 		out = s.fireAction(handlerCtx, req)
@@ -9033,6 +9120,8 @@ func (s *Server) registerRoutes() {
 	s.mux.HandleFunc("/api/v1/admin/scheduler", s.guarded("/api/v1/admin/scheduler", s.handleAdminScheduler))
 	s.mux.HandleFunc("/api/v1/admin/allow-list", s.guarded("/api/v1/admin/allow-list", s.handleAdminAllowList))
 	s.mux.HandleFunc("/api/v1/admin/allow-list/", s.guarded("/api/v1/admin/allow-list/", s.handleAdminAllowListByEmail))
+	// Federated workload registration (federation.project_visitors; 404 while off).
+	s.mux.HandleFunc("/api/v1/admin/federated-workloads", s.guarded("/api/v1/admin/federated-workloads", s.handleAdminFederatedWorkloads))
 	s.mux.HandleFunc("/api/v1/admin/users/invite/bulk", s.guarded("/api/v1/admin/users/invite/bulk", s.handleAdminUserInviteBulk))
 	s.mux.HandleFunc("/api/v1/admin/users/invite", s.guarded("/api/v1/admin/users/invite", s.handleAdminUserInvite))
 	s.mux.HandleFunc("/api/v1/admin/invites", s.guarded("/api/v1/admin/invites", s.handleAdminInvites))
@@ -9587,7 +9676,7 @@ func (s *Server) recoveryMiddleware(next http.Handler) http.Handler {
 					panic(err)
 				}
 				slog.Error("Panic recovered",
-					slog.Any("error", err),
+					slog.String("panic_type", fmt.Sprintf("%T", err)),
 					slog.String("path", logging.RequestPath(r)),
 				)
 				InternalError(w)

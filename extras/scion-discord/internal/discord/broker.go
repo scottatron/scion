@@ -211,7 +211,7 @@ type DiscordBroker struct {
 	sendQueue *SendQueue
 	webhooks  *WebhookManager
 
-	gatewayConnected bool // set true in handleReady, false on disconnect
+	gatewayConnected bool // set true in handleReady/handleResumed, false on disconnect
 	bootstrapDone    bool // set true after first successful bootstrap subscription
 
 	threadParents map[string]string // channelID -> parentID (cached thread lookups)
@@ -707,6 +707,7 @@ func (b *DiscordBroker) Publish(ctx context.Context, topic string, msg *messages
 	// routed so it is never sent to Discord as a channel ID or broadcast.
 	isNativeSurface := msg.Conversation != nil && msg.Conversation.Surface == "native"
 	recipientRouted := ((convTarget.Kind == "direct" || isNativeSurface) && strings.HasPrefix(msg.Recipient, "user:")) ||
+		(convTarget.Kind == "direct" && msg.Channel != "") ||
 		(msg.Conversation == nil && convTarget.ExternalRef != "" && !isDiscordSnowflake(convTarget.ExternalRef))
 	discordThreadID := convTarget.ExternalRef
 	if convTarget.Kind == "direct" {
@@ -1189,6 +1190,7 @@ func (b *DiscordBroker) startGateway() error {
 
 	// Register gateway event handlers.
 	session.AddHandler(b.handleReady)
+	session.AddHandler(b.handleResumed)
 	session.AddHandler(b.handleDisconnect)
 	session.AddHandler(b.handleGuildCreate)
 	session.AddHandler(b.handleGuildDelete)
@@ -1227,6 +1229,17 @@ func (b *DiscordBroker) handleReady(_ *discordgo.Session, r *discordgo.Ready) {
 			b.log.Error("Failed to register slash commands", "error", err)
 		}
 	}
+}
+
+// handleResumed is called when the bot resumes a Discord gateway session
+// after a disconnect. Discord sends Resumed instead of Ready on session
+// resume, so gatewayConnected must be restored here as well.
+func (b *DiscordBroker) handleResumed(_ *discordgo.Session, _ *discordgo.Resumed) {
+	b.mu.Lock()
+	b.gatewayConnected = true
+	b.mu.Unlock()
+
+	b.log.Info("Discord gateway session resumed")
 }
 
 // handleDisconnect is called when the bot disconnects from the Discord gateway.
@@ -1823,7 +1836,6 @@ func (b *DiscordBroker) handleIncomingMessage(s *discordgo.Session, m *discordgo
 				Version:     messages.Version,
 				Timestamp:   m.Timestamp.UTC().Format(time.RFC3339),
 				Channel:     "discord",
-				ThreadID:    channelID,
 				Sender:      sender,
 				SenderID:    senderID,
 				Recipient:   recipient,
@@ -1839,7 +1851,6 @@ func (b *DiscordBroker) handleIncomingMessage(s *discordgo.Session, m *discordgo
 			msg = messages.NewMention(sender, recipient, cleanText, mentionSource)
 			msg.SenderID = senderID
 			msg.Channel = "discord"
-			msg.ThreadID = channelID
 			for k, v := range buildDiscordMeta() {
 				msg.Metadata[k] = v
 			}
@@ -1884,7 +1895,6 @@ func (b *DiscordBroker) handleIncomingMessage(s *discordgo.Session, m *discordgo
 			mentionMsg := messages.NewMention(sender, "agent:"+bm.Name, cleanText, mentionSource)
 			mentionMsg.SenderID = senderID
 			mentionMsg.Channel = "discord"
-			mentionMsg.ThreadID = channelID
 			for k, v := range buildDiscordMeta() {
 				mentionMsg.Metadata[k] = v
 			}
@@ -1979,7 +1989,6 @@ func (b *DiscordBroker) handleRoutedInbound(
 		Version:     messages.Version,
 		Timestamp:   time.Now().UTC().Format(time.RFC3339),
 		Channel:     "discord",
-		ThreadID:    channelID,
 		Sender:      sender,
 		SenderID:    senderID,
 		Msg:         cleanText,
@@ -2049,17 +2058,14 @@ func (b *DiscordBroker) discordInboundConversation(msg *messages.StructuredMessa
 	if msg == nil {
 		return plugin.InboundConversation{}
 	}
-	conv := plugin.InboundConversation{
-		Surface:   "discord",
-		LegacyRef: msg.ThreadID,
-	}
 	var channelID, parentID string
 	if msg.Metadata != nil {
 		channelID = msg.Metadata["discord_channel_id"]
 		parentID = msg.Metadata["discord_parent_channel_id"]
 	}
-	if channelID == "" {
-		channelID = msg.ThreadID
+	conv := plugin.InboundConversation{
+		Surface:   "discord",
+		LegacyRef: channelID,
 	}
 	if channelID == "" {
 		return conv

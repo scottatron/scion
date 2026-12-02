@@ -98,6 +98,7 @@ const (
 	ActionPromote        = "promote"
 	ActionClone          = "clone"
 	ActionExecute        = "execute"
+	ActionEvaluate       = "evaluate"
 	ActionMessage        = "message"
 	ActionSend           = "send"
 	ActionSetMessageMode = "set_message_mode"
@@ -257,6 +258,7 @@ var Registry = []Permission{
 	{ID: "project.manage_message_policies", Resource: ResourceProject, Action: "manage_message_policies", CapabilityKind: CapabilityResource, UATScope: "project:manage_message_policies", Description: "Create, update, delete, test, and inspect decisions for a project's message policies (project owner/admin or hub admin)", Enforcement: []string{"pkg/hub/handlers_message_policies.go"}},
 	{ID: "project.read_message_policies", Resource: ResourceProject, Action: "read_message_policies", CapabilityKind: CapabilityResource, UATScope: "project:read_message_policies", Description: "List and read a project's message policies and surface coverage", Enforcement: []string{"pkg/hub/handlers_message_policies.go"}},
 	{ID: "project.manage_system_one_instances", Resource: ResourceProject, Action: "manage_system_one_instances", CapabilityKind: CapabilityResource, UATScope: "project:manage_system_one_instances", Description: "Manage a project's System One provider instance allowlist (project owner/admin or hub admin)", Enforcement: []string{"pkg/hub/handlers_project_system_one_instances.go"}},
+	{ID: "system_one.evaluate", Resource: ResourceProject, Action: ActionEvaluate, CapabilityKind: CapabilityResource, UATScope: "system_one:evaluate", AgentScopes: []string{"system_one:evaluate"}, Description: "Run standalone System One evaluations against an opted-in project's hub-credentialed instances", Enforcement: []string{"pkg/hub/handlers_system_one_evaluate.go"}},
 	{ID: "project.manage_visitors", Resource: ResourceProject, Action: "manage_visitors", CapabilityKind: CapabilityResource, Description: "Grant and revoke project visitor access for federated accounts (project owner/admin, hub admin)", Enforcement: []string{"pkg/hub/handlers_project_visitors.go"}},
 	// project.manage_pre_start_hooks gates writing a project's pre-start
 	// hooks. A hook runs inside every agent of the project, with each
@@ -276,11 +278,11 @@ var Registry = []Permission{
 	// by token needs inbox:write, and project.chat_post is decided on the
 	// token holder's account (chatPostIdentity).
 	{ID: "project.chat_post", Resource: ResourceProject, Action: "chat_post", CapabilityKind: CapabilityResource, UATScope: "project:chat_post", Description: "Keep project.chat_post on the token so it can grant roles that include it, such as project-member. It does not post: a token posts in a project's chat threads with inbox:write, and project.chat_post is checked on the account (project owner/admin/member, hub admin)", Enforcement: []string{"pkg/hub/chat_access.go:func (s *Server) chatUserAccess"}},
-	// project.trajectory.read governs Track 2 raw trajectory segment listing
-	// and signed downloads (ptone/scion#9250). Never bundled into agent.read or
-	// member/viewer roles; downloads write a mandatory read-audit row.
-	// Session-only in P5 (no UATScope); UAT delegation is deferred to P7.
-	{ID: "project.trajectory.read", Resource: ResourceProject, Action: ActionTrajectoryRead, CapabilityKind: CapabilityResource, Description: "List and download unredacted Track 2 raw agent trajectory segments for a project (audit-logged; project owner/admin or hub admin)", Enforcement: []string{"pkg/hub/handlers_trajectory_read.go"}},
+	// project.trajectory.read governs Track 2 raw trajectory segment and
+	// converted ATIF listing and signed downloads (ptone/scion#9250, #9954).
+	// Never bundled into agent.read or member/viewer roles; downloads write
+	// a mandatory read-audit row.
+	{ID: "project.trajectory.read", Resource: ResourceProject, Action: ActionTrajectoryRead, CapabilityKind: CapabilityResource, UATScope: "project_trajectory:read", Description: "List and download unredacted Track 2 agent trajectory segments and converted ATIF sessions for a project (audit-logged; project owner/admin or hub admin)", Enforcement: []string{"pkg/hub/handlers_trajectory_read.go", "pkg/hub/handlers_trajectory_atif.go"}},
 
 	{ID: "artifact.read", Resource: ResourceArtifact, Action: ActionRead, CapabilityKind: CapabilityResource, UATScope: "artifact:read", AgentScopes: []string{"project:artifact:read"}, Description: "Read artifacts", Enforcement: []string{"pkg/hub/artifacts_host.go:func (h *artifactHost) Authorize", "pkg/artifacts/read.go:PermissionRead"}},
 	{ID: "artifact.create", Resource: ResourceArtifact, Action: ActionCreate, CapabilityKind: CapabilityScope, UATScope: "artifact:create", AgentScopes: []string{"project:artifact:write"}, Description: "Publish artifacts", Enforcement: []string{"pkg/hub/artifacts_host.go:func (h *artifactHost) Authorize", "pkg/artifacts/publish.go:PermissionCreate", "pkg/artifacts/versions.go:PermissionCreate"}},

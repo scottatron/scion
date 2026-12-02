@@ -70,8 +70,9 @@ type ServerConfigResponse struct {
 	DefaultThinkingLevel *int   `json:"default_thinking_level,omitempty"`
 
 	// Default agent authorization
-	DefaultMaxAgentRole string `json:"default_max_agent_role,omitempty"`
-	DefaultAgentRole    string `json:"default_agent_role,omitempty"`
+	DefaultMaxAgentRole          string `json:"default_max_agent_role,omitempty"`
+	DefaultAgentRole             string `json:"default_agent_role,omitempty"`
+	DefaultInstallationAgentRole string `json:"default_installation_agent_role,omitempty"`
 
 	// Default runtime broker (hub-level)
 	DefaultRuntimeBroker string `json:"default_runtime_broker,omitempty"`
@@ -154,6 +155,12 @@ type ServerConfigResponse struct {
 	// definitions eligible for server.auth.default_user_role when the
 	// hub.custom_default_user_role experiment is enabled (ptone/scion#8288).
 	EligibleDefaultRoles []EligibleDefaultRole `json:"eligible_default_roles,omitempty"`
+
+	// IneligibleDefaultRoles lists, read-only, custom system-scope role
+	// definitions that cannot be selected for server.auth.default_user_role
+	// (along with their blocking permissions and reason) when the
+	// hub.custom_default_user_role experiment is enabled (ptone/scion#10375).
+	IneligibleDefaultRoles []IneligibleDefaultRole `json:"ineligible_default_roles,omitempty"`
 }
 
 // ServerConfigUpdateRequest is the payload for updating settings.
@@ -181,8 +188,9 @@ type ServerConfigUpdateRequest struct {
 	DefaultThinkingLevel *int    `json:"default_thinking_level,omitempty"`
 
 	// Default agent authorization
-	DefaultMaxAgentRole *string `json:"default_max_agent_role,omitempty"`
-	DefaultAgentRole    *string `json:"default_agent_role,omitempty"`
+	DefaultMaxAgentRole          *string `json:"default_max_agent_role,omitempty"`
+	DefaultAgentRole             *string `json:"default_agent_role,omitempty"`
+	DefaultInstallationAgentRole *string `json:"default_installation_agent_role,omitempty"`
 
 	// Default runtime broker (hub-level)
 	DefaultRuntimeBroker *string `json:"default_runtime_broker,omitempty"`
@@ -1053,7 +1061,8 @@ func (s *Server) handlePutServerConfig(w http.ResponseWriter, r *http.Request) {
 		"user", user(GetUserIdentityFromContext(r.Context())),
 	)
 
-	// Attempt to reload applicable runtime settings
+	// Attempt to reload applicable runtime settings (ApplySnapshot also
+	// reconciles the hub-members binding for server.auth.default_user_role).
 	reloadResults := s.reloadSettings()
 
 	resp := map[string]interface{}{
@@ -1251,6 +1260,7 @@ func applySettingsUpdatesFromBody(raw map[string]interface{}, req *ServerConfigU
 	}
 	setOrDeleteString(raw, "default_max_agent_role", req.DefaultMaxAgentRole)
 	setOrDeleteString(raw, "default_agent_role", req.DefaultAgentRole)
+	setOrDeleteString(raw, "default_installation_agent_role", req.DefaultInstallationAgentRole)
 	setOrDeleteString(raw, "default_runtime_broker", req.DefaultRuntimeBroker)
 	if req.DefaultTimezone != nil {
 		if *req.DefaultTimezone != "" {

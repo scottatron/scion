@@ -73,11 +73,24 @@ const (
 	projectSettingDefaultResourcesDisk   = "scion.io/default-resources-disk"
 
 	// Agent authorization
-	projectSettingMaxAgentRole     = "scion.io/max-agent-role"
-	projectSettingDefaultAgentRole = "scion.io/default-agent-role"
+	projectSettingMaxAgentRole                 = "scion.io/max-agent-role"
+	projectSettingDefaultAgentRole             = "scion.io/default-agent-role"
+	projectSettingDefaultInstallationAgentRole = "scion.io/default-installation-agent-role"
 
 	// Usage / token budget policy
 	projectSettingUsageUnmeasuredPolicy = "scion.io/usage-unmeasured-policy"
+
+	// Standalone System One evaluation opt-in (ptone/scion#10138)
+	projectSettingSystemOneEvaluation                = "scion.io/system-one-evaluation"
+	projectSettingSystemOneEvaluationInstances       = "scion.io/system-one-evaluation-instances"
+	projectSettingSystemOneEvaluationDefaultInstance = "scion.io/system-one-evaluation-default-instance"
+)
+
+// Valid values for projectSettingSystemOneEvaluation (design §4.6).
+const (
+	SystemOneEvaluationModeOff            = "off"
+	SystemOneEvaluationModeUsers          = "users"
+	SystemOneEvaluationModeUsersAndAgents = "users_and_agents"
 )
 
 // Valid values for projectSettingUsageUnmeasuredPolicy (usage.unmeasured_policy).
@@ -184,9 +197,15 @@ var projectSettingKeys = []string{
 	// Agent authorization
 	projectSettingMaxAgentRole,
 	projectSettingDefaultAgentRole,
+	projectSettingDefaultInstallationAgentRole,
 
 	// Usage / token budget policy
 	projectSettingUsageUnmeasuredPolicy,
+
+	// Standalone System One evaluation opt-in
+	projectSettingSystemOneEvaluation,
+	projectSettingSystemOneEvaluationInstances,
+	projectSettingSystemOneEvaluationDefaultInstance,
 }
 
 // handleProjectSettings handles GET/PUT on /api/v1/projects/{projectId}/settings.
@@ -352,6 +371,11 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 			return
 		}
 
+		if present[projectSettingsFieldDefaultInstallationAgentRole] && merged.DefaultInstallationAgentRole != "" && !ValidAgentRole(AgentRole(merged.DefaultInstallationAgentRole)) {
+			BadRequest(w, "defaultInstallationAgentRole must be one of none, readonly, baseline, full")
+			return
+		}
+
 		if present[projectSettingsFieldUsageUnmeasuredPolicy] {
 			storedPolicy := ""
 			if stored != nil {
@@ -404,6 +428,10 @@ func (s *Server) handleProjectSettings(w http.ResponseWriter, r *http.Request, p
 		// ones warned about after the save.
 		changedProfileDefaults, ok := s.validateDefaultGCPIdentity(w, ctx, project, merged, present)
 		if !ok {
+			return
+		}
+
+		if !s.validateSystemOneEvaluationSettings(w, ctx, identity, project, merged, present) {
 			return
 		}
 
@@ -904,21 +932,25 @@ func isKubernetesRuntimeType(t string) bool {
 // to by name. TestMergeProjectSettingsPut_EveryField checks them against the
 // struct tags.
 const (
-	projectSettingsFieldThinkingLevel            = "defaultThinkingLevel"
-	projectSettingsFieldMaxTurns                 = "defaultMaxTurns"
-	projectSettingsFieldMaxModelCalls            = "defaultMaxModelCalls"
-	projectSettingsFieldMaxDuration              = "defaultMaxDuration"
-	projectSettingsFieldTelemetryEnabled         = "telemetryEnabled"
-	projectSettingsFieldTrajectoryCapture        = "trajectoryCapture"
-	projectSettingsFieldAutoExposePortsEnabled   = "autoExposePortsEnabled"
-	projectSettingsFieldMaxAgentRole             = "maxAgentRole"
-	projectSettingsFieldDefaultAgentRole         = "defaultAgentRole"
-	projectSettingsFieldUsageUnmeasuredPolicy    = "usageUnmeasuredPolicy"
-	projectSettingsFieldGCPIdentityMode          = "defaultGCPIdentityMode"
-	projectSettingsFieldGCPIdentitySAID          = "defaultGCPIdentityServiceAccountID"
-	projectSettingsFieldGCPIdentitySAIDByProfile = "defaultGCPIdentityServiceAccountIDByProfile"
-	projectSettingsFieldGCPIdentitySAIDByBroker  = "defaultGCPIdentityServiceAccountIDByBroker"
-	projectSettingsFieldActiveProfile            = "activeProfile"
+	projectSettingsFieldThinkingLevel                = "defaultThinkingLevel"
+	projectSettingsFieldMaxTurns                     = "defaultMaxTurns"
+	projectSettingsFieldMaxModelCalls                = "defaultMaxModelCalls"
+	projectSettingsFieldMaxDuration                  = "defaultMaxDuration"
+	projectSettingsFieldTelemetryEnabled             = "telemetryEnabled"
+	projectSettingsFieldTrajectoryCapture            = "trajectoryCapture"
+	projectSettingsFieldAutoExposePortsEnabled       = "autoExposePortsEnabled"
+	projectSettingsFieldMaxAgentRole                 = "maxAgentRole"
+	projectSettingsFieldDefaultAgentRole             = "defaultAgentRole"
+	projectSettingsFieldDefaultInstallationAgentRole = "defaultInstallationAgentRole"
+	projectSettingsFieldUsageUnmeasuredPolicy        = "usageUnmeasuredPolicy"
+	projectSettingsFieldGCPIdentityMode              = "defaultGCPIdentityMode"
+	projectSettingsFieldGCPIdentitySAID              = "defaultGCPIdentityServiceAccountID"
+	projectSettingsFieldGCPIdentitySAIDByProfile     = "defaultGCPIdentityServiceAccountIDByProfile"
+	projectSettingsFieldGCPIdentitySAIDByBroker      = "defaultGCPIdentityServiceAccountIDByBroker"
+	projectSettingsFieldActiveProfile                = "activeProfile"
+	projectSettingsFieldSystemOneEvaluation          = "systemOneEvaluation"
+	projectSettingsFieldSystemOneEvalInstances       = "systemOneEvaluationInstances"
+	projectSettingsFieldSystemOneEvalDefaultInst     = "systemOneEvaluationDefaultInstance"
 )
 
 // projectSettingsNullClearsFields are the fields for which JSON null clears
@@ -1167,9 +1199,15 @@ func projectSettingsFromAnnotations(project *store.Project) *hubclient.ProjectSe
 	// Agent authorization
 	settings.MaxAgentRole = project.Annotations[projectSettingMaxAgentRole]
 	settings.DefaultAgentRole = project.Annotations[projectSettingDefaultAgentRole]
+	settings.DefaultInstallationAgentRole = project.Annotations[projectSettingDefaultInstallationAgentRole]
 
 	// Usage / token budget policy
 	settings.UsageUnmeasuredPolicy = project.Annotations[projectSettingUsageUnmeasuredPolicy]
+
+	// Standalone System One evaluation opt-in
+	settings.SystemOneEvaluation = project.Annotations[projectSettingSystemOneEvaluation]
+	settings.SystemOneEvaluationInstances = systemOneEvaluationInstancesFromAnnotations(project.Annotations)
+	settings.SystemOneEvaluationDefaultInstance = project.Annotations[projectSettingSystemOneEvaluationDefaultInstance]
 
 	return settings
 }
@@ -1258,9 +1296,15 @@ func applyProjectSettingsToAnnotations(project *store.Project, settings *hubclie
 	// Agent authorization
 	setOrDelete(project.Annotations, projectSettingMaxAgentRole, settings.MaxAgentRole)
 	setOrDelete(project.Annotations, projectSettingDefaultAgentRole, settings.DefaultAgentRole)
+	setOrDelete(project.Annotations, projectSettingDefaultInstallationAgentRole, settings.DefaultInstallationAgentRole)
 
 	// Usage / token budget policy
 	setOrDelete(project.Annotations, projectSettingUsageUnmeasuredPolicy, settings.UsageUnmeasuredPolicy)
+
+	// Standalone System One evaluation opt-in
+	setOrDelete(project.Annotations, projectSettingSystemOneEvaluation, settings.SystemOneEvaluation)
+	setSystemOneEvaluationInstancesAnnotation(project.Annotations, settings.SystemOneEvaluationInstances)
+	setOrDelete(project.Annotations, projectSettingSystemOneEvaluationDefaultInstance, settings.SystemOneEvaluationDefaultInstance)
 
 	// Default resources (flat keys)
 	if settings.DefaultResources != nil {

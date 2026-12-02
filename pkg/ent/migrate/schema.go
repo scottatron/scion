@@ -2602,6 +2602,7 @@ var (
 		{Name: "delivery_outcome", Type: field.TypeString, Nullable: true, Size: 256},
 		{Name: "hold_until", Type: field.TypeTime, Nullable: true},
 		{Name: "hold_launch_id", Type: field.TypeString, Nullable: true, Size: 128},
+		{Name: "hold_kind", Type: field.TypeString, Nullable: true, Size: 32},
 		{Name: "not_reached", Type: field.TypeString, Nullable: true, Size: 32},
 		{Name: "not_reached_at", Type: field.TypeTime, Nullable: true},
 		{Name: "chat_v2_origin", Type: field.TypeBool, Default: false},
@@ -2635,52 +2636,52 @@ var (
 			{
 				Name:    "message_created",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[33]},
+				Columns: []*schema.Column{MessagesColumns[34]},
 			},
 			{
 				Name:    "message_conversation_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[26]},
+				Columns: []*schema.Column{MessagesColumns[27]},
 			},
 			{
 				Name:    "message_conversation_id_conversation_seq",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[26], MessagesColumns[27]},
+				Columns: []*schema.Column{MessagesColumns[27], MessagesColumns[28]},
 			},
 			{
 				Name:    "message_conversation_id_channel_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[26], MessagesColumns[24], MessagesColumns[33], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[27], MessagesColumns[25], MessagesColumns[34], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_thread_id_channel_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[25], MessagesColumns[24], MessagesColumns[33], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[26], MessagesColumns[25], MessagesColumns[34], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_project_id_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[1], MessagesColumns[33], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[1], MessagesColumns[34], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_sender_id_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[3], MessagesColumns[33], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[3], MessagesColumns[34], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_recipient_id_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[5], MessagesColumns[33], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[5], MessagesColumns[34], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_project_id_sender_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[1], MessagesColumns[2], MessagesColumns[33], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[1], MessagesColumns[2], MessagesColumns[34], MessagesColumns[0]},
 			},
 			{
 				Name:    "message_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[33], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[34], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatch_state = 'pending'",
 				},
@@ -2688,7 +2689,7 @@ var (
 			{
 				Name:    "message_failed_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[33], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[34], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatch_state = 'failed'",
 				},
@@ -2704,7 +2705,7 @@ var (
 			{
 				Name:    "message_awaiting_session_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[33], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[34], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatch_state = 'awaiting_session'",
 				},
@@ -2712,7 +2713,7 @@ var (
 			{
 				Name:    "message_awaiting_session_recipient_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[5], MessagesColumns[33], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[5], MessagesColumns[34], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "dispatch_state = 'awaiting_session'",
 				},
@@ -2720,7 +2721,7 @@ var (
 			{
 				Name:    "message_sender_id_recipient_id_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[3], MessagesColumns[5], MessagesColumns[33], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[3], MessagesColumns[5], MessagesColumns[34], MessagesColumns[0]},
 				Annotation: &entsql.IndexAnnotation{
 					Where: "recipient_id IS NOT NULL",
 				},
@@ -2728,7 +2729,7 @@ var (
 			{
 				Name:    "message_thread_id_created_id",
 				Unique:  false,
-				Columns: []*schema.Column{MessagesColumns[25], MessagesColumns[33], MessagesColumns[0]},
+				Columns: []*schema.Column{MessagesColumns[26], MessagesColumns[34], MessagesColumns[0]},
 			},
 		},
 	}
@@ -3243,6 +3244,42 @@ var (
 				Name:    "projectcontributor_broker_id",
 				Unique:  false,
 				Columns: []*schema.Column{ProjectContributorsColumns[2]},
+			},
+		},
+	}
+	// ProjectGitSSHKeysColumns holds the columns for the "project_git_ssh_keys" table.
+	ProjectGitSSHKeysColumns = []*schema.Column{
+		{Name: "id", Type: field.TypeUUID},
+		{Name: "public_key", Type: field.TypeString, Size: 2147483647},
+		{Name: "fingerprint", Type: field.TypeString},
+		{Name: "key_type", Type: field.TypeString},
+		{Name: "version", Type: field.TypeInt, Default: 1},
+		{Name: "key_version", Type: field.TypeInt, Default: 1},
+		{Name: "created_by", Type: field.TypeString, Default: ""},
+		{Name: "created_at", Type: field.TypeTime},
+		{Name: "rotated_at", Type: field.TypeTime, Nullable: true},
+		{Name: "known_hosts", Type: field.TypeString, Size: 2147483647, Default: ""},
+		{Name: "known_hosts_source", Type: field.TypeString, Default: ""},
+		{Name: "project_id", Type: field.TypeUUID, Unique: true},
+	}
+	// ProjectGitSSHKeysTable holds the schema information for the "project_git_ssh_keys" table.
+	ProjectGitSSHKeysTable = &schema.Table{
+		Name:       "project_git_ssh_keys",
+		Columns:    ProjectGitSSHKeysColumns,
+		PrimaryKey: []*schema.Column{ProjectGitSSHKeysColumns[0]},
+		ForeignKeys: []*schema.ForeignKey{
+			{
+				Symbol:     "project_git_ssh_keys_projects_git_ssh_key",
+				Columns:    []*schema.Column{ProjectGitSSHKeysColumns[11]},
+				RefColumns: []*schema.Column{ProjectsColumns[0]},
+				OnDelete:   schema.Cascade,
+			},
+		},
+		Indexes: []*schema.Index{
+			{
+				Name:    "projectgitsshkey_project_id",
+				Unique:  true,
+				Columns: []*schema.Column{ProjectGitSSHKeysColumns[11]},
 			},
 		},
 	}
@@ -5612,6 +5649,7 @@ var (
 		PolicyBindingsTable,
 		ProjectsTable,
 		ProjectContributorsTable,
+		ProjectGitSSHKeysTable,
 		ProjectPreStartHooksTable,
 		ProjectSyncStateTable,
 		ProjectVisitorExclusionsTable,
@@ -5875,6 +5913,10 @@ func init() {
 	}
 	ProjectContributorsTable.Annotation = &entsql.Annotation{
 		Table: "project_contributors",
+	}
+	ProjectGitSSHKeysTable.ForeignKeys[0].RefTable = ProjectsTable
+	ProjectGitSSHKeysTable.Annotation = &entsql.Annotation{
+		Table: "project_git_ssh_keys",
 	}
 	ProjectPreStartHooksTable.Annotation = &entsql.Annotation{
 		Table: "project_pre_start_hooks",

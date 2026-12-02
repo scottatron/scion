@@ -443,30 +443,6 @@ func (d *HTTPAgentDispatcher) recordDroppedScopeWarnings(ctx context.Context, ag
 	}
 }
 
-// agentRoleAndScopes extracts the effective role and config-based additional
-// scopes (e.g. GCP token) from the agent record. Used by all dispatch call
-// sites to keep role/scope computation in a single place.
-func agentRoleAndScopes(agent *store.Agent) (AgentRole, []AgentTokenScope) {
-	if agent == nil {
-		return AgentRoleNone, nil
-	}
-	// Missing role data is treated as least-privileged. Existing pre-role
-	// agents are backfilled to an explicit full role during store migration.
-	role := AgentRoleNone
-	if agent.AppliedConfig != nil && agent.AppliedConfig.AgentRole != "" {
-		role = AgentRole(agent.AppliedConfig.AgentRole)
-	}
-
-	var additionalScopes []AgentTokenScope
-	if agent.AppliedConfig != nil {
-		// GCP token scope is config-based, not role-based.
-		if gcpID := agent.AppliedConfig.GCPIdentity; gcpID != nil && gcpID.MetadataMode == store.GCPMetadataModeAssign && gcpID.ServiceAccountID != "" {
-			additionalScopes = append(additionalScopes, GCPTokenScopeForSA(gcpID.ServiceAccountID))
-		}
-	}
-	return role, additionalScopes
-}
-
 // SetHubEndpoint sets the Hub endpoint URL that agents will use to call back.
 func (d *HTTPAgentDispatcher) SetHubEndpoint(endpoint string) {
 	d.hubEndpoint = endpoint
@@ -1490,9 +1466,22 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	if usesInstallationGitHubToken(agent) {
 		req.noAuthProjectToken = ""
 	}
-	req.ResolvedSecrets, req.AvailableAsNeededKeys, req.githubAppToken = d.deliverGitHubToken(
-		ctx, agent, req.ResolvedEnv, &req.EnvClassifications, req.ResolvedSecrets, req.AvailableAsNeededKeys, "buildCreateRequest",
-	)
+	injReq := CredentialInjectionRequest{
+		Agent:                 agent,
+		Operation:             "buildCreateRequest",
+		ResolvedEnv:           req.ResolvedEnv,
+		EnvClassifications:    req.EnvClassifications,
+		ResolvedSecrets:       req.ResolvedSecrets,
+		AvailableAsNeededKeys: req.AvailableAsNeededKeys,
+		InlineConfig:          req.InlineConfig,
+	}
+	injRes := d.runCredentialInjectors(ctx, &injReq)
+	req.ResolvedEnv = injReq.ResolvedEnv
+	req.EnvClassifications = injReq.EnvClassifications
+	req.ResolvedSecrets = injReq.ResolvedSecrets
+	req.AvailableAsNeededKeys = injReq.AvailableAsNeededKeys
+	req.InlineConfig = injReq.InlineConfig
+	req.projectBoundTokens = injRes.ProjectBoundTokens()
 
 	// A personal git token goes only to a recorded remote on the GitHub
 	// host (personal_git_token.go). This runs after secret resolution and
@@ -4185,8 +4174,17 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		}
 	}
 
-	var appToken string
-	resolvedSecrets, _, appToken = d.deliverGitHubToken(ctx, agent, resolvedEnv, &envClassifications, resolvedSecrets, nil, caller)
+	injReq := CredentialInjectionRequest{
+		Agent:              agent,
+		Operation:          caller,
+		ResolvedEnv:        resolvedEnv,
+		EnvClassifications: envClassifications,
+		ResolvedSecrets:    resolvedSecrets,
+	}
+	injRes := d.runCredentialInjectors(ctx, &injReq)
+	resolvedEnv = injReq.ResolvedEnv
+	envClassifications = injReq.EnvClassifications
+	resolvedSecrets = injReq.ResolvedSecrets
 	projectToken := gitToken.projectBound()
 	// Defense in depth: the noAuth fetch above is already skipped for installation-only agents.
 	if usesInstallationGitHubToken(agent) {
@@ -4195,11 +4193,11 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	// A personal git token goes only to a recorded remote on the GitHub
 	// host (personal_git_token.go).
 	d.restrictPersonalTokenRemote(gitTokenDispatch{
-		projectID: agent.ProjectID,
-		gitRemote: projectInfo.gitRemote,
-		env:       resolvedEnv,
-		secrets:   resolvedSecrets,
-		appToken:  appToken,
+		projectID:   agent.ProjectID,
+		gitRemote:   projectInfo.gitRemote,
+		env:         resolvedEnv,
+		secrets:     resolvedSecrets,
+		boundTokens: injRes.ProjectBoundTokens(),
 		// The project's own token, for an agent without credentials (as
 		// create passes it): it is not in secrets.
 		projectToken: projectToken,

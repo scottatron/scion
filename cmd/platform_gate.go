@@ -108,6 +108,12 @@ var windowsAllowed = map[string]bool{
 	"usage.budgets":          true,
 	"usage.budgets.override": true,
 
+	// Track 2 trajectory read/export (ptone/scion#9954):
+	// Purely client-side Hub API calls; local exports use privatefs + pathcanon.
+	"trajectory":        true,
+	"trajectory.list":   true,
+	"trajectory.export": true,
+
 	// Event triggers and webhook endpoints (ptone/scion#8028): pure Hub API
 	// calls, no local writes.
 	"trigger":                       true,
@@ -159,6 +165,11 @@ var windowsAllowed = map[string]bool{
 	"message-policy.test":      true,
 	"message-policy.decisions": true,
 
+	// Standalone System One evaluation (ptone/scion#10138, D7(a)): pure Hub API
+	// call and read-only user input files (--spec, --input); no local writes.
+	"system-one":          true,
+	"system-one.evaluate": true,
+
 	// 'scion use' and its alias 'scion project use' run on Windows. Their
 	// local writes all go through the private-file primitives:
 	// ~/.scion/context.yaml with its directory and lock (Tree.MkdirAll
@@ -199,6 +210,14 @@ var windowsAllowed = map[string]bool{
 	"project.github.repos.list":        true,
 	"project.github.repos.add":         true,
 	"project.github.repos.remove":      true,
+
+	// Pure Hub API client commands for project Git SSH keys (no local writes).
+	"project.git-key":          true,
+	"project.git-key.show":     true,
+	"project.git-key.generate": true,
+	"project.git-key.set":      true,
+	"project.git-key.remove":   true,
+	"project.git-key.pin-host": true,
 
 	"config":            true,
 	"config.list":       true,

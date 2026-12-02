@@ -233,6 +233,13 @@ const ViewAsMember = "hub.view_as_member"
 // project settings behave identically to when enforcement is not configured.
 const AgentPolicyTelemetryEnforcement = "agent_policy.telemetry_enforcement"
 
+// ProjectSSHKey gates project-scoped SSH git keys: the project SSH key and
+// known_hosts management API endpoints (/api/v1/projects/{id}/git/ssh-key,
+// /git/ssh-known-hosts, /git/ssh-known-hosts/scan) and Hub-side SSH git
+// operations using a project key (ptone/scion#1421). While off, the new
+// endpoints answer 404 and SSH remotes remain refused.
+const ProjectSSHKey = "git.project_ssh_key"
+
 // Artifacts gates the artifact service (pkg/artifacts): the hub's
 // /api/v1/artifacts routes answer 404 while it is off, and the web UI hides
 // every artifact surface.
@@ -653,6 +660,13 @@ const WelcomeProject = "hub.welcome_project"
 // design names it "hub.system-one"; NamePattern allows no hyphen.
 const SystemOne = "hub.system_one"
 
+// SystemOneEvaluate gates standalone System One evaluation
+// (POST /api/v1/projects/{id}/system-one/evaluations and
+// scion system-one evaluate; ptone/scion#10138). Default off; requires
+// hub.system_one to be enabled as well. While either flag is off, the
+// standalone evaluation route answers 404.
+const SystemOneEvaluate = "hub.system_one_evaluate"
+
 // GitHubTriggers gates routing GitHub App webhook deliveries into the trigger
 // system, GitHub trigger presets, App readiness reporting, and repository
 // primary-project routing (ptone/scion#836). Requires hub.triggers to be
@@ -690,13 +704,6 @@ const Triggers = "hub.triggers"
 // nothing, and stored policies and decision records are kept. Web layer:
 // exposes the flag for UI presentation.
 const MessagePolicies = "hub.message_policies"
-
-// MessagePolicyChains gates ordered rule chains (steps[]) on project message
-// policies (SP1/P1). Server layer: while off, authoring, conversion, and step
-// edits return 400 experiment_disabled and existing chain-native policies
-// evaluate as failed/chain_disabled through their configured on_failed
-// handling; disable and delete stay allowed.
-const MessagePolicyChains = "hub.message_policy_chains"
 
 // EffectivePermissions gates the admin effective-permissions viewer
 // (ptone/scion#8439): GET|HEAD /api/v1/admin/effective-permissions (404 while
@@ -1244,7 +1251,7 @@ var compiled = []Experiment{
 	{
 		Name:        AgentEditHeld,
 		Title:       "Held edits for running agents",
-		Description: "Lets an agent config edit be saved while the agent is running or starting: the hub keeps it as the agent's pending config and applies it at the next start, restart or resume. System prompt, agent instructions, skills and services edits are kept pending, unless the agent's Runtime Broker re-renders them at start (changedFields), in which case they are applied like other edits. What a start does not bring into effect stays pending until reincarnation applies pending edits: clears and removals only a reincarnation applies, and the whole key of a collection edit that has such a part, including the parts a start could apply. Keep it off until reincarnation applies pending edits. Pending edits can be discarded. While off, a config edit of a running agent is refused as before; stored pending edits are not applied or shown, and are cleared at the agent's next start or config edit.",
+		Description: "Lets an agent config edit be saved while the agent is running or starting: the hub keeps it as the agent's pending config and applies it at the next start, restart or resume. System prompt, agent instructions, skills, services and secrets edits are kept pending; when the agent's Runtime Broker re-renders at start (changedFields), all but secrets are applied like other edits. What a start does not bring into effect stays pending until reincarnation applies pending edits: clears and removals only a reincarnation applies, and the whole key of a collection edit that has such a part, including the parts a start could apply. Keep it off until reincarnation applies pending edits. Pending edits can be discarded. While off, a config edit of a running agent is refused as before; stored pending edits are not applied or shown, and are cleared at the agent's next start or config edit.",
 		Default:     false,
 		Layers:      []Layer{LayerServer, LayerWeb},
 		Stage:       StageAlpha,
@@ -1519,6 +1526,17 @@ var compiled = []Experiment{
 		ReviewBy:    "2027-02-15",
 	},
 	{
+		Name:        SystemOneEvaluate,
+		Title:       "Standalone System One evaluation",
+		Description: "Enables project-scoped standalone System One evaluations (POST /api/v1/projects/{id}/system-one/evaluations and scion system-one evaluate) for opted-in projects using hub-credentialed instances. Default off; requires hub.system_one to be enabled as well. While either flag is off, the standalone evaluation route answers 404.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#10138",
+		Owner:       "system-one",
+		ReviewBy:    "2027-05-31",
+	},
+	{
 		Name:        GitHubTriggers,
 		Title:       "GitHub App events as triggers",
 		Description: "Routes GitHub App webhook deliveries into the trigger system and enables GitHub trigger authoring, presets, App readiness reporting, and primary-project repository routing. Requires hub.triggers to be enabled as well: the hub checks both flags server-side, while the web flag affects presentation only. While off, the webhook route keeps returning ignored for content events, github triggers cannot be created, presets/status/settings/repo-routing routes answer 404, the web section is hidden, and existing github triggers and queued events wait.",
@@ -1561,17 +1579,6 @@ var compiled = []Experiment{
 		Issue:       "ptone/scion#8047",
 		Owner:       "system-one",
 		ReviewBy:    "2027-02-15",
-	},
-	{
-		Name:        MessagePolicyChains,
-		Title:       "Message policy rule chains",
-		Description: "Enables ordered rule chains (steps[]) on project message policies across all four enforced surfaces (agent_to_user, agent_to_conversation, agent_dm, mention_delivery) in both enforce and shadow modes for CEL guard/violation steps plus up to 2 System One judgment steps with optional verdict_mapping when hub.system_one is also enabled. While off, authoring, conversion, and step edits return 400 experiment_disabled and existing chain-native policies evaluate as failed/chain_disabled through their configured on_failed handling; disable and delete stay allowed.",
-		Default:     false,
-		Layers:      []Layer{LayerServer},
-		Stage:       StageAlpha,
-		Issue:       "ptone/scion#8047",
-		Owner:       "system-one",
-		ReviewBy:    "2027-03-01",
 	},
 	{
 		Name:        TemplateConfigValidation,
@@ -1681,6 +1688,17 @@ var compiled = []Experiment{
 		Stage:       StageAlpha,
 		Issue:       "ptone/scion#1421",
 		Owner:       "@ptone",
+		ReviewBy:    "2027-05-31",
+	},
+	{
+		Name:        ProjectSSHKey,
+		Title:       "Project SSH git keys",
+		Description: "Enables dedicated project-scoped SSH keys and pinned known_hosts management (/api/v1/projects/{id}/git/ssh-key and ssh-known-hosts) for SSH git remotes (ptone/scion#1421). While off, SSH key endpoints answer 404 and SSH remotes stay refused.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "ptone/scion#1421",
+		Owner:       "auth",
 		ReviewBy:    "2027-05-31",
 	},
 }

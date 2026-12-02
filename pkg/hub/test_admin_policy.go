@@ -122,6 +122,27 @@ var testAdminPermissionPolicy = map[string]testAdminPolicy{
 	// (testAdminGrantableAtProjectScope) so built-in project-owner and
 	// project-admin bindings remain assignable by test admins.
 	"project.manage_system_one_instances": testAdminPolicyDeny,
+	// system_one.evaluate is a usage permission, not an administrative
+	// authority grant (ptone/scion#10138, arch-policy-chain 11ca3baf), held
+	// inside built-in project roles (including project-member) and mapped to
+	// the agent JWT scope ScopeSystemOneEvaluate. Allow, on four grounds:
+	// (1) usage, not authority — holding system_one.evaluate alone cannot
+	// enable evaluation or authorise egress; (2) egress also requires both
+	// hub-checked experiments (hub.system_one and hub.system_one_evaluate,
+	// both deny-classified for test admins) plus the human-only project
+	// opt-in (projectSettingSystemOneEvaluation) and instance subset
+	// (projectSettingSystemOneEvaluationInstances), whose writes refuse
+	// test-admin kinds via projectSystemOneOwnerOrAdminRule; (3) hub-scoped
+	// credentials only (D3: project-scoped secrets are never read or spent);
+	// (4) hub-class containment — the test admin tier runs only on
+	// test-class hubs. Allow also keeps built-in project roles and
+	// agent-scope invariants intact without exempting a deny permission on
+	// group-member grants.
+	// Re-review if: the project opt-in or evaluation instance subset becomes
+	// writable by agents or test admins; non-hub-scoped credentials are
+	// allowed for standalone evaluation; or standalone evaluation gains a
+	// route that skips the project opt-in check.
+	"system_one.evaluate": testAdminPolicyAllow,
 	// Pre-start hook writes, held by hub admins only: deny, matching
 	// hub.lifecycle_hooks.update. Admin-kind test identities can hold web
 	// sessions and must not be able to plant hooks that execute in every
@@ -724,6 +745,7 @@ var testAdminSettingsKeyPolicy = map[string]testAdminPolicy{
 	"default_thinking_level":                           testAdminPolicyDeny,
 	"default_max_agent_role":                           testAdminPolicyDeny,
 	"default_agent_role":                               testAdminPolicyDeny,
+	"default_installation_agent_role":                  testAdminPolicyDeny,
 	"default_runtime_broker":                           testAdminPolicyDeny,
 	"default_timezone":                                 testAdminPolicyDeny,
 	"default_gcp_identity_mode":                        testAdminPolicyDeny,
@@ -825,11 +847,11 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.ProjectSelfLeave:                testAdminPolicyDeny,
 	experiments.WelcomeProject:                  testAdminPolicyDeny,
 	experiments.SystemOne:                       testAdminPolicyDeny,
+	experiments.SystemOneEvaluate:               testAdminPolicyDeny,
 	experiments.GitHubTriggers:                  testAdminPolicyDeny,
 	experiments.JiraIntegration:                 testAdminPolicyDeny,
 	experiments.Triggers:                        testAdminPolicyDeny,
 	experiments.MessagePolicies:                 testAdminPolicyDeny,
-	experiments.MessagePolicyChains:             testAdminPolicyDeny,
 	experiments.EffectivePermissions:            testAdminPolicyDeny,
 	experiments.AdminManagedBrokers:             testAdminPolicyDeny,
 	experiments.CustomDefaultUserRole:           testAdminPolicyDeny,
@@ -857,6 +879,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.ConversationLifecycle: testAdminPolicyDeny,
 	experiments.GitHubExtraRepos:      testAdminPolicyDeny,
 	experiments.SCMMultiProvider:      testAdminPolicyDeny,
+	experiments.ProjectSSHKey:         testAdminPolicyDeny,
 }
 
 // testAdminPolicyInputs are the vocabularies the classification must cover.

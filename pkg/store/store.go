@@ -190,11 +190,11 @@ const SystemBackfillCreatedBy = "system-backfill"
 // UI-promoted admins immune to AdminEmails config changes.
 const AdminAPICreatedBy = "admin-api"
 
-// SystemDefaultRoleCreatedBy is the CreatedBy sentinel for direct system-scope
-// custom default user role bindings granted on user creation, invited-user
-// activation, or admin demotion when server.auth.default_user_role names a
-// custom role. Routine login sync and startup backfill recognize this sentinel
-// and skip adding the user to hub-members.
+// SystemDefaultRoleCreatedBy is the legacy CreatedBy sentinel previously used
+// for direct per-user system-scope custom default user role bindings. Custom
+// default user roles are now bound directly to the hub-members group, and
+// startup migration re-adds any users holding this sentinel binding to
+// hub-members and deletes the sentinel binding.
 const SystemDefaultRoleCreatedBy = "system-default-role"
 
 // IsSuperAdminBindingAllowed reports whether the given CreatedBy value is
@@ -645,6 +645,9 @@ type Store interface {
 
 	// Resumable chunked web upload sessions (ptone/scion#8654)
 	UploadSessionStore
+
+	// Per-project Git SSH key metadata and pinned known_hosts (ptone/scion#1421)
+	ProjectGitSSHKeyStore
 }
 
 // StallCutoffs holds the activity-age cutoffs used by MarkStalledAgents.
@@ -2552,13 +2555,16 @@ type MessageHoldStore interface {
 	UnbindMessageDeliveryWithProof(ctx context.Context, deliveryID string, messageIDs []string, notReached string) error
 
 	// PrepareOrHoldMessage runs before broker dispatch for conduit-delivered
-	// agents: in one transaction under the target agent's row lock it captures
+	// agents (and for non-conduit sends when an agent delivery hold marker is
+	// present): in one transaction under the target agent's row lock it captures
 	// the agent's current run_id into hold_launch_id on messageID, and if the
 	// agent currently has a hold marker (agent_delivery_holds), is eligible
 	// for holding, and is under maxHeld, transitions the row to
 	// awaiting_session with hold_until = COALESCE(hold_until, marker.hold_until)
-	// and updates held_count.
-	PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int) (PrepareOrHoldResult, error)
+	// and updates held_count. queueMode selects whether to queue behind any
+	// active hold (HoldQueueModeAny, Conduit path) or only behind ready holds
+	// and active zero-count drains (HoldQueueModeReadyOnly, non-Conduit path).
+	PrepareOrHoldMessage(ctx context.Context, agentID, messageID string, maxHeld int, queueMode HoldQueueMode) (PrepareOrHoldResult, error)
 
 	// HoldMessageAwaitingSession atomically evaluates the hold preconditions
 	// for a broker awaiting_session report and, when all hold, consumes and
@@ -2575,8 +2581,10 @@ type MessageHoldStore interface {
 	// awaiting_session) and syncing or deleting the agent's hold marker in the
 	// same transaction. When an active re-drive lease is held on agentID's
 	// marker, only the lease owner (passed via WithRedriveLeaseOwner) may
-	// claim rows.
-	ClaimHeldMessages(ctx context.Context, agentID string, limit int) ([]Message, error)
+	// claim rows. When holdKinds is non-empty, only rows whose hold_kind
+	// matches one of holdKinds ("" matches SQL NULL / session holds) are
+	// claimed.
+	ClaimHeldMessages(ctx context.Context, agentID string, limit int, holdKinds ...string) ([]Message, error)
 
 	// AcquireAgentRedriveLease acquires or re-enters an exclusive cross-replica
 	// re-drive lease (claim_owner, claim_until) on agentID's agent_delivery_holds
@@ -2614,11 +2622,13 @@ type MessageHoldStore interface {
 	// an agent_delivery_holds marker row, ordered by marker creation time.
 	ListAgentDeliveryHoldAgentIDs(ctx context.Context) ([]string, error)
 
-	// ExpireHeldMessagesForAgent atomically fails all awaiting_session rows
-	// for agentID with reason, removes the agent's hold marker in the same
-	// transaction, and returns the rows that transitioned so callers can send
-	// sender failure notices.
-	ExpireHeldMessagesForAgent(ctx context.Context, agentID, reason string) ([]Message, error)
+	// ExpireHeldMessagesForAgent atomically fails awaiting_session rows
+	// for agentID with reason, syncs or removes the agent's hold marker in
+	// the same transaction, and returns the rows that transitioned so callers
+	// can send sender failure notices. When holdKinds is non-empty, only rows
+	// whose hold_kind matches one of holdKinds ("" matches SQL NULL / session
+	// holds) are expired.
+	ExpireHeldMessagesForAgent(ctx context.Context, agentID, reason string, holdKinds ...string) ([]Message, error)
 
 	// ExpireHeldMessagesPastDeadline atomically fails up to limit
 	// awaiting_session rows whose hold_until <= database now with reason,

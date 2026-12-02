@@ -352,6 +352,13 @@
       "x-scope": "any",
       "x-since": "1"
     },
+    "default_installation_agent_role": {
+      "type": "string",
+      "enum": ["none", "readonly", "baseline", "full"],
+      "description": "Default role assigned to GitHub installation-token trigger agents when agentRole is omitted (defaults to baseline when unset).",
+      "x-scope": "any",
+      "x-since": "1"
+    },
     "default_gcp_identity_mode": {
       "type": "string",
       "enum": ["", "block", "passthrough", "assign"],
@@ -1836,6 +1843,12 @@
           "type": "string",
           "description": "How long a running agent must be absent from its runtime broker's complete heartbeat inventory before the Hub marks it phase 'error' with exit reason 'container_missing' (an existing preempted or evicted exit reason is kept) (e.g. '3m'; default '3m', minimum '1m').",
           "x-env-var": "SCION_SERVER_HUB_MISSINGAGENTGRACE",
+          "x-since": "1"
+        },
+        "message_ready_hold": {
+          "type": "string",
+          "description": "How long a message held awaiting agent harness readiness (hold_kind=ready) waits before expiring to failed (e.g. '5m'; default '5m').",
+          "x-env-var": "SCION_SERVER_HUB_MESSAGEREADYHOLD",
           "x-since": "1"
         },
         "conduit": {

@@ -814,6 +814,39 @@ func TestHealthCheck_GatewayDisconnectedNoSubs(t *testing.T) {
 	assert.Equal(t, "false", status.Details["gateway_connected"])
 }
 
+func TestHealthCheck_GatewayDisconnectThenResume(t *testing.T) {
+	b := &DiscordBroker{
+		log:              discardLogger(),
+		session:          &discordgo.Session{},
+		subs:             map[string]bool{"test.>": true},
+		sentIDs:          make(map[string]time.Time),
+		gatewayConnected: true,
+	}
+
+	status, err := b.HealthCheck()
+	require.NoError(t, err)
+	assert.Equal(t, "healthy", status.Status)
+	assert.Equal(t, "true", status.Details["gateway_connected"])
+
+	// Routine gateway drop marks health degraded while subscriptions are active.
+	b.handleDisconnect(b.session, &discordgo.Disconnect{})
+
+	status, err = b.HealthCheck()
+	require.NoError(t, err)
+	assert.Equal(t, "degraded", status.Status)
+	assert.Contains(t, status.Message, "gateway not connected")
+	assert.Equal(t, "false", status.Details["gateway_connected"])
+
+	// Session resume restores gatewayConnected and returns health to healthy.
+	b.handleResumed(b.session, &discordgo.Resumed{})
+
+	status, err = b.HealthCheck()
+	require.NoError(t, err)
+	assert.Equal(t, "healthy", status.Status)
+	assert.Equal(t, "discord bot operational", status.Message)
+	assert.Equal(t, "true", status.Details["gateway_connected"])
+}
+
 func TestHealthCheck_Closed(t *testing.T) {
 	b := &DiscordBroker{
 		log:    discardLogger(),
@@ -1355,7 +1388,11 @@ func TestPublish_ObserveFilter_ThreadResolvesParentLink(t *testing.T) {
 				Recipient: "agent:bob",
 				Msg:       fmt.Sprintf("observe payload %d", i),
 				Type:      messages.TypeInstruction,
-				ThreadID:  threadID,
+				Conversation: &messages.Conversation{
+					Surface:     "discord",
+					ExternalRef: threadID,
+					Kind:        "group",
+				},
 			}
 
 			require.NoError(t, b.Publish(ctx, "proj-1.agent.alice", msg))
@@ -1410,12 +1447,16 @@ func TestPublish_ObserveFilter_StateChangeThreadResolvesParentLink(t *testing.T)
 			b.store = store
 
 			msg := &messages.StructuredMessage{
-				Version:  messages.Version,
-				Channel:  "discord",
-				Sender:   "agent:alice",
-				Msg:      fmt.Sprintf("state change %d", i),
-				Type:     messages.TypeStateChange,
-				ThreadID: threadID,
+				Version: messages.Version,
+				Channel: "discord",
+				Sender:  "agent:alice",
+				Msg:     fmt.Sprintf("state change %d", i),
+				Type:    messages.TypeStateChange,
+				Conversation: &messages.Conversation{
+					Surface:     "discord",
+					ExternalRef: threadID,
+					Kind:        "group",
+				},
 			}
 
 			require.NoError(t, b.Publish(ctx, "proj-1.agent.alice", msg))
