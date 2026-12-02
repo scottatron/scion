@@ -31,8 +31,9 @@ const (
 )
 
 // githubOAuthMetrics is a minimal in-process labelled counter set. The Hub
-// has no Prometheus registry wired today; GitHubOAuthMetricsText renders the
-// Prometheus exposition format so a future /metrics handler can serve it.
+// has no Prometheus registry wired; the counters are served in the JSON
+// /metrics response (githubOAuth) and GitHubOAuthMetricsText renders the
+// Prometheus exposition format.
 type githubOAuthMetrics struct {
 	mu       sync.Mutex
 	counters map[string]uint64
@@ -52,6 +53,21 @@ func (m *githubOAuthMetrics) Value(name, label string) uint64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.counters[name+"|"+label]
+}
+
+// githubOAuthMetricsSnapshot returns counters keyed "name|label" ("name" when
+// unlabelled) for the JSON /metrics response; nil when nothing was counted.
+func githubOAuthMetricsSnapshot() map[string]uint64 {
+	oauthMetrics.mu.Lock()
+	defer oauthMetrics.mu.Unlock()
+	if len(oauthMetrics.counters) == 0 {
+		return nil
+	}
+	out := make(map[string]uint64, len(oauthMetrics.counters))
+	for k, v := range oauthMetrics.counters {
+		out[strings.TrimSuffix(k, "|")] = v
+	}
+	return out
 }
 
 // GitHubOAuthMetricsText renders all counters in Prometheus text format.
