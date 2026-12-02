@@ -15,6 +15,10 @@
 package hub
 
 import (
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -53,4 +57,34 @@ func TestUsesUserOAuthGitHubToken(t *testing.T) {
 	assert.False(t, usesUserOAuthGitHubToken(mk("installation")))
 	assert.False(t, usesUserOAuthGitHubToken(mk("")))
 	assert.False(t, usesUserOAuthGitHubToken(nil))
+}
+
+// TestGitHubUserOAuthKeyBlockListWiredBeforeUserAgentsAccepted is a tripwire.
+// The "user" GitHubTokenPreference is not accepted anywhere yet, so the block
+// list has no delivery-path callers (deferred to Task 5). The moment any other
+// production file references DispatchAgentGitHubTokenUser (the "user" agent
+// value), isBlockedGitHubUserOAuthKey must also be wired into delivery,
+// redaction and secret-write paths, or this test fails.
+func TestGitHubUserOAuthKeyBlockListWiredBeforeUserAgentsAccepted(t *testing.T) {
+	userConst := regexp.MustCompile(`\bDispatchAgentGitHubTokenUser\b`)
+	files, err := filepath.Glob("*.go")
+	assert.NoError(t, err)
+	var accepts, wired []string
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") || f == "github_oauth_keys.go" {
+			continue
+		}
+		b, err := os.ReadFile(f)
+		assert.NoError(t, err)
+		if userConst.Match(b) {
+			accepts = append(accepts, f)
+		}
+		if strings.Contains(string(b), "isBlockedGitHubUserOAuthKey(") {
+			wired = append(wired, f)
+		}
+	}
+	if len(accepts) > 0 {
+		assert.NotEmpty(t, wired,
+			"%v accept the user GitHub token preference but isBlockedGitHubUserOAuthKey is not wired into any delivery/redaction/secret-write path", accepts)
+	}
 }
