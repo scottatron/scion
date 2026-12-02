@@ -16,6 +16,10 @@ package cmd
 import (
 	"bytes"
 	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -69,4 +73,92 @@ func TestHubGitHubStatus_Unconnected(t *testing.T) {
 	require.NoError(t, runHubGitHubStatus(context.Background(), svc, &out))
 	assert.Contains(t, out.String(), "reauth_required")
 	assert.Contains(t, out.String(), "scion hub github connect")
+}
+
+// httpStatusSvc builds a real hubclient against an httptest server whose
+// status endpoint is driven by handler.
+func httpStatusSvc(t *testing.T, handler http.HandlerFunc) hubclient.GitHubOAuthService {
+	t.Helper()
+	srv := httptest.NewServer(handler)
+	t.Cleanup(srv.Close)
+	c, err := hubclient.New(srv.URL, hubclient.WithBearerToken("t"), hubclient.WithRetry(0, time.Millisecond))
+	require.NoError(t, err)
+	return c.GitHubOAuth()
+}
+
+func fastGitHubPoll(t *testing.T) {
+	old, oldOpen := hubGitHubPollInterval, hubGitHubOpenBrowser
+	hubGitHubPollInterval = time.Millisecond
+	hubGitHubOpenBrowser = func(string) error { return nil }
+	t.Cleanup(func() { hubGitHubPollInterval, hubGitHubOpenBrowser = old, oldOpen })
+}
+
+func TestHubGitHubConnect_PollFatalOn4xx(t *testing.T) {
+	fastGitHubPoll(t)
+	var calls int32
+	svc := httpStatusSvc(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if atomic.AddInt32(&calls, 1) == 1 {
+			_, _ = w.Write([]byte(`{"configured":true,"status":"unconnected"}`))
+			return
+		}
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"error":{"code":"unauthorized","message":"session revoked"}}`))
+	})
+	var out, errw bytes.Buffer
+	start := time.Now()
+	err := runHubGitHubConnect(context.Background(), svc, "https://hub.example", &out, &errw, 30*time.Second, false)
+	require.Error(t, err)
+	assert.NotContains(t, err.Error(), "timed out")
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.EqualValues(t, 2, atomic.LoadInt32(&calls))
+}
+
+func TestHubGitHubConnect_PollRetriesTransient5xx(t *testing.T) {
+	fastGitHubPoll(t)
+	var calls int32
+	svc := httpStatusSvc(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch atomic.AddInt32(&calls, 1) {
+		case 1:
+			_, _ = w.Write([]byte(`{"configured":true,"status":"unconnected","generation":1}`))
+		case 2:
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(`{"error":{"code":"bad_gateway","message":"x"}}`))
+		default:
+			_, _ = w.Write([]byte(`{"configured":true,"status":"connected","connected":true,"github_login":"octo","generation":2}`))
+		}
+	})
+	var out, errw bytes.Buffer
+	require.NoError(t, runHubGitHubConnect(context.Background(), svc, "https://hub.example", &out, &errw, 10*time.Second, false))
+	assert.Contains(t, out.String(), "Connected GitHub account octo")
+}
+
+func TestHubGitHubConnect_RevokingFailsFast(t *testing.T) {
+	opened := false
+	fastGitHubPoll(t)
+	hubGitHubOpenBrowser = func(string) error { opened = true; return nil }
+	svc := &fakeGitHubOAuthSvc{statuses: []*hubclient.GitHubOAuthStatus{{Configured: true, Status: "revoking"}}}
+	var out, errw bytes.Buffer
+	err := runHubGitHubConnect(context.Background(), svc, "https://hub.example", &out, &errw, time.Second, true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "disconnect")
+	assert.False(t, opened)
+}
+
+func TestHubGitHubConnect_ReauthRequiredSurfaced(t *testing.T) {
+	fastGitHubPoll(t)
+	svc := &fakeGitHubOAuthSvc{statuses: []*hubclient.GitHubOAuthStatus{
+		{Configured: true, Status: "connected", Connected: true, GitHubLogin: "octo", Generation: 3},
+		{Configured: true, Status: "reauth_required", Generation: 4, StatusReason: "commit_failed"},
+	}}
+	var out, errw bytes.Buffer
+	err := runHubGitHubConnect(context.Background(), svc, "https://hub.example", &out, &errw, 10*time.Second, false)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "commit_failed")
+	assert.Contains(t, out.String(), "Already connected as octo")
+}
+
+func TestHubGitHubConnect_FatalHelper(t *testing.T) {
+	assert.False(t, isFatalGitHubPollError(errors.New("connection refused")))
 }
