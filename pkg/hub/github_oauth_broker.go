@@ -53,8 +53,11 @@ var (
 const (
 	githubOAuthCallTimeout       = 10 * time.Second
 	githubOAuthDefaultRefreshTTL = 15897600 * time.Second
-	githubOAuthRevokeSweepAge    = 30 * time.Second
 )
+
+// githubOAuthRevokeSweepAge is how long a row must sit in revoking before the
+// sweep retries it (variable so tests can shorten it).
+var githubOAuthRevokeSweepAge = 30 * time.Second
 
 // githubOAuthCommitRetryDelays bound the post-exchange commit retries
 // (contract §3.4 step 8). Variable so tests can run quickly.
