@@ -136,6 +136,7 @@ func (m *mockHubClient) AdminSettings() hubclient.AdminSettingsService          
 func (m *mockHubClient) SystemOne() hubclient.SystemOneService                        { return nil }
 func (m *mockHubClient) GitHubApp() hubclient.GitHubAppService                        { return nil }
 func (m *mockHubClient) Jira() hubclient.JiraService                                  { return nil }
+func (m *mockHubClient) GitHubOAuth() hubclient.GitHubOAuthService                    { return nil }
 func (m *mockHubClient) TriggerPresets() hubclient.TriggerPresetService               { return nil }
 func (m *mockHubClient) Conversations() hubclient.ConversationService                 { return nil }
 func (m *mockHubClient) ThreadGroups() hubclient.ThreadGroupService                   { return nil }
