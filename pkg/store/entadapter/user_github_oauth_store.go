@@ -20,6 +20,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"entgo.io/ent/dialect/sql"
@@ -34,6 +35,37 @@ import (
 // UserGitHubOAuthStore implements store.UserGitHubOAuthStore using Ent.
 type UserGitHubOAuthStore struct {
 	client *ent.Client
+	// inTx is set when client wraps the ambient WithTx transaction.
+	inTx bool
+	// txFencedWrite, when set (ambient transaction only), records that a
+	// fenced token write ran so a later policy transition in the same
+	// transaction is refused; it is the SecretStore's flag.
+	txFencedWrite *atomic.Bool
+}
+
+// runFencedWrite runs fn, a token write that must pass the encryption policy
+// fence, in its own transaction or the ambient one.
+func (s *UserGitHubOAuthStore) runFencedWrite(ctx context.Context, fn func(c *ent.Client) error) error {
+	if s.inTx && s.txFencedWrite != nil {
+		s.txFencedWrite.Store(true)
+	}
+	return runInEntTx(ctx, s.client, s.inTx, fn)
+}
+
+// fenceCiphertexts refuses ciphertexts the encryption policy does not allow a
+// writer to produce, after share-locking the policy row (the same protocol as
+// the secret store, so a policy transition waits for in-flight token writes).
+func fenceCiphertexts(ctx context.Context, c *ent.Client, values ...string) error {
+	policy, err := loadEncryptionPolicyForWrite(ctx, c)
+	if err != nil {
+		return err
+	}
+	for _, v := range values {
+		if v != "" && !policy.AllowsWrite(v, "") {
+			return store.ErrEncryptionPolicyMismatch
+		}
+	}
+	return nil
 }
 
 // NewUserGitHubOAuthStore creates an Ent-backed UserGitHubOAuthStore.
@@ -104,12 +136,28 @@ func (s *UserGitHubOAuthStore) EnsureUserGitHubOAuth(ctx context.Context, userID
 
 // UpdateUserGitHubOAuth applies one CAS-guarded transition.
 func (s *UserGitHubOAuthStore) UpdateUserGitHubOAuth(ctx context.Context, userID string, cond store.UserGitHubOAuthCond, p store.UserGitHubOAuthPatch) (bool, error) {
+	if p.Tokens == nil {
+		return s.updateUserGitHubOAuth(ctx, s.client, userID, cond, p)
+	}
+	var ok bool
+	err := s.runFencedWrite(ctx, func(c *ent.Client) error {
+		if err := fenceCiphertexts(ctx, c, p.Tokens.AccessEnc, p.Tokens.RefreshEnc); err != nil {
+			return err
+		}
+		var uerr error
+		ok, uerr = s.updateUserGitHubOAuth(ctx, c, userID, cond, p)
+		return uerr
+	})
+	return ok && err == nil, err
+}
+
+func (s *UserGitHubOAuthStore) updateUserGitHubOAuth(ctx context.Context, c *ent.Client, userID string, cond store.UserGitHubOAuthCond, p store.UserGitHubOAuthPatch) (bool, error) {
 	uid, err := parseUUID(userID)
 	if err != nil {
 		return false, err
 	}
 	now := time.Now()
-	u := s.client.UserGitHubOAuth.Update().
+	u := c.UserGitHubOAuth.Update().
 		Where(usergithuboauth.UserIDEQ(uid), usergithuboauth.GenerationEQ(cond.Generation))
 	if cond.Status != "" {
 		u.Where(usergithuboauth.StatusEQ(usergithuboauth.Status(cond.Status)))
@@ -218,18 +266,26 @@ func (s *UserGitHubOAuthStore) ReplaceUserGitHubOAuthCiphertext(ctx context.Cont
 	if err != nil {
 		return false, err
 	}
-	u := s.client.UserGitHubOAuth.Update().Where(usergithuboauth.UserIDEQ(uid))
-	switch kind {
-	case "access":
-		u.Where(usergithuboauth.AccessTokenEncEQ(old)).SetAccessTokenEnc(replacement)
-	case "refresh":
-		u.Where(usergithuboauth.RefreshTokenEncEQ(old)).SetRefreshTokenEnc(replacement)
-	default:
+	if kind != "access" && kind != "refresh" {
 		return false, fmt.Errorf("%w: kind %q", store.ErrInvalidInput, kind)
 	}
-	n, err := u.Save(ctx)
-	if err != nil {
-		return false, fmt.Errorf("replace user github oauth ciphertext: %w", err)
-	}
-	return n > 0, nil
+	var replaced bool
+	err = s.runFencedWrite(ctx, func(c *ent.Client) error {
+		if err := fenceCiphertexts(ctx, c, replacement); err != nil {
+			return err
+		}
+		u := c.UserGitHubOAuth.Update().Where(usergithuboauth.UserIDEQ(uid))
+		if kind == "access" {
+			u.Where(usergithuboauth.AccessTokenEncEQ(old)).SetAccessTokenEnc(replacement)
+		} else {
+			u.Where(usergithuboauth.RefreshTokenEncEQ(old)).SetRefreshTokenEnc(replacement)
+		}
+		n, err := u.Save(ctx)
+		if err != nil {
+			return fmt.Errorf("replace user github oauth ciphertext: %w", err)
+		}
+		replaced = n > 0
+		return nil
+	})
+	return replaced && err == nil, err
 }

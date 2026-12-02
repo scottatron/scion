@@ -34,7 +34,10 @@ const (
 	userOAuthLockWait       = 8 * time.Second
 	userOAuthLockMinBackoff = 25 * time.Millisecond
 	userOAuthLockMaxBackoff = 250 * time.Millisecond
-	userOAuthLockMaxHolders = 16
+	// userOAuthLockMaxHolders caps held advisory locks when the pool size is
+	// unknown; it equals the cap for the default Postgres pool of 5.
+	userOAuthLockDefaultHolders = 2
+	userOAuthLockMaxHolders     = 16
 )
 
 // userOAuthLocker serializes connect/refresh/disconnect for one user across
@@ -52,14 +55,25 @@ type userOAuthLocker struct {
 	keyed   keyedMutex
 }
 
-func newUserOAuthLocker(st any) *userOAuthLocker {
+// userOAuthLockHolders sizes the held-lock limiter from the main DB pool. Each
+// held advisory lock pins one pooled connection, so at most half the pool
+// (rounded down, leaving at least half for the protected queries and scheduler
+// locks) may be held at once.
+func userOAuthLockHolders(maxOpenConns int) int {
+	if maxOpenConns <= 0 {
+		return userOAuthLockDefaultHolders
+	}
+	return min(userOAuthLockMaxHolders, max(1, (maxOpenConns-1)/2))
+}
+
+func newUserOAuthLocker(st any, maxOpenConns int) *userOAuthLocker {
 	l, _ := st.(store.AdvisoryLocker)
 	return &userOAuthLocker{
 		locker:  l,
 		wait:    userOAuthLockWait,
 		minBack: userOAuthLockMinBackoff,
 		maxBack: userOAuthLockMaxBackoff,
-		sem:     make(chan struct{}, userOAuthLockMaxHolders),
+		sem:     make(chan struct{}, userOAuthLockHolders(maxOpenConns)),
 		keyed:   keyedMutex{m: make(map[string]*keyedMutexEntry)},
 	}
 }

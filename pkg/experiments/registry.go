@@ -708,6 +708,12 @@ const GitHubTriggers = "hub.github_triggers"
 // and the web UI surfaces.
 const GitHubExtraRepos = "hub.github_extra_repos"
 
+// GitHubUserOAuth gates starting and completing per-user GitHub App OAuth
+// connections (GET /api/v1/github-oauth/authorize and /callback answer 404 while
+// off). Status and disconnect stay available so existing grants can always be
+// inspected and revoked.
+const GitHubUserOAuth = "hub.github_user_oauth"
+
 // JiraIntegration gates the Jira Cloud integration: Hub site configuration
 // (/api/v1/jira, webhook secret rotation), Atlassian service account pool,
 // project Jira links/bindings, agent credential/MCP delivery, and the Admin
@@ -860,6 +866,17 @@ const MCPServer = "hub.mcp_server"
 // Default(); there is no package-level Lookup/All, so hub code cannot bypass
 // the Registry instance it was given (ptone/scion#2217).
 var compiled = []Experiment{
+	{
+		Name:        GitHubUserOAuth,
+		Title:       "GitHub per-user OAuth connections",
+		Description: "Allows users to connect their own GitHub account to the Hub through the GitHub App user-to-server OAuth flow. While off, the authorize and callback routes answer 404; status and disconnect stay available so existing grants can still be inspected and revoked.",
+		Default:     false,
+		Layers:      []Layer{LayerServer},
+		Stage:       StageAlpha,
+		Issue:       "scottatron/scion#2",
+		Owner:       "github-app",
+		ReviewBy:    "2027-06-01",
+	},
 	{
 		Name:        GitHubExtraRepos,
 		Title:       "GitHub extra read-only repositories",

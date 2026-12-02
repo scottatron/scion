@@ -513,6 +513,7 @@ var testAdminExperimentPolicy = map[string]testAdminPolicy{
 	experiments.MCPServer:              testAdminPolicyDeny,
 	experiments.ConversationLifecycle:  testAdminPolicyDeny,
 	experiments.GitHubExtraRepos:       testAdminPolicyDeny,
+	experiments.GitHubUserOAuth:        testAdminPolicyDeny,
 	experiments.SCMMultiProvider:       testAdminPolicyDeny,
 	experiments.ProjectSSHKey:          testAdminPolicyDeny,
 	experiments.ProjectTemplateBundles: testAdminPolicyDeny,

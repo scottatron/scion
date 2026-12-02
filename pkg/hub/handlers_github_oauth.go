@@ -29,6 +29,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/experiments"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/authzop"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -70,18 +71,56 @@ type githubOAuthStatePayload struct {
 	UserID   string `json:"u"`
 	ReturnTo string `json:"r"`
 	Expires  int64  `json:"e"`
+	Kid      string `json:"k,omitempty"`
+}
+
+// deriveOAuthCookieKey derives the cookie HMAC key from signing-key material.
+func deriveOAuthCookieKey(material []byte) []byte {
+	m := hmac.New(sha256.New, material)
+	m.Write([]byte("scion-github-oauth-state-v1"))
+	return m.Sum(nil)
 }
 
 // githubOAuthCookieKey derives the cookie HMAC key from the Hub user-token
 // signing key (shared by all replicas), never from the OAuth client secret
-// or the ValueCipher.
-func (s *Server) githubOAuthCookieKey() ([]byte, bool) {
-	if s.userTokenService == nil || len(s.userTokenService.config.SigningKey) == 0 {
-		return nil, false
+// or the ValueCipher. Managed-keyring Hubs use the active ring generation;
+// kid names it so verification can select the same generation.
+func (s *Server) githubOAuthCookieKey() (key []byte, kid string, ok bool) {
+	us := s.userTokenService
+	if us == nil {
+		return nil, "", false
 	}
-	m := hmac.New(sha256.New, s.userTokenService.config.SigningKey)
-	m.Write([]byte("scion-github-oauth-state-v1"))
-	return m.Sum(nil), true
+	if us.ring != nil {
+		active, err := us.ring.ring.Active(us.ring.purpose, us.clock())
+		if err != nil {
+			return nil, "", false
+		}
+		return deriveOAuthCookieKey(active.Bytes()), active.ID, true
+	}
+	if len(us.config.SigningKey) == 0 {
+		return nil, "", false
+	}
+	return deriveOAuthCookieKey(us.config.SigningKey), "", true
+}
+
+// githubOAuthCookieVerifyKeys returns the keys that may verify a cookie
+// signed under kid (ring mode: every eligible generation; legacy: the key).
+func (s *Server) githubOAuthCookieVerifyKeys(kid string) [][]byte {
+	us := s.userTokenService
+	if us == nil {
+		return nil
+	}
+	if us.ring != nil {
+		var out [][]byte
+		for _, k := range us.ring.ring.Candidates(us.ring.purpose, kid, us.clock()) {
+			out = append(out, deriveOAuthCookieKey(k.Bytes()))
+		}
+		return out
+	}
+	if len(us.config.SigningKey) == 0 {
+		return nil
+	}
+	return [][]byte{deriveOAuthCookieKey(us.config.SigningKey)}
 }
 
 func signOAuthState(key []byte, p githubOAuthStatePayload) string {
@@ -92,21 +131,27 @@ func signOAuthState(key []byte, p githubOAuthStatePayload) string {
 	return body + "." + base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }
 
-func verifyOAuthState(key []byte, v string, now time.Time) (githubOAuthStatePayload, bool) {
+func (s *Server) verifyOAuthState(v string, now time.Time) (githubOAuthStatePayload, bool) {
 	var p githubOAuthStatePayload
 	body, sig, ok := strings.Cut(v, ".")
 	if !ok {
 		return p, false
 	}
-	m := hmac.New(sha256.New, key)
-	m.Write([]byte(body))
-	want := m.Sum(nil)
 	got, err := base64.RawURLEncoding.DecodeString(sig)
-	if err != nil || subtle.ConstantTimeCompare(want, got) != 1 {
-		return p, false
+	raw, err2 := base64.RawURLEncoding.DecodeString(body)
+	if err != nil || err2 != nil || json.Unmarshal(raw, &p) != nil {
+		return githubOAuthStatePayload{}, false
 	}
-	raw, err := base64.RawURLEncoding.DecodeString(body)
-	if err != nil || json.Unmarshal(raw, &p) != nil || now.Unix() > p.Expires {
+	verified := false
+	for _, key := range s.githubOAuthCookieVerifyKeys(p.Kid) {
+		m := hmac.New(sha256.New, key)
+		m.Write([]byte(body))
+		if subtle.ConstantTimeCompare(m.Sum(nil), got) == 1 {
+			verified = true
+			break
+		}
+	}
+	if !verified || now.Unix() > p.Expires {
 		return githubOAuthStatePayload{}, false
 	}
 	return p, true
@@ -144,6 +189,10 @@ func (s *Server) requireGitHubOAuthUser(w http.ResponseWriter, r *http.Request) 
 
 // handleGitHubOAuthAuthorize: GET /api/v1/github-oauth/authorize.
 func (s *Server) handleGitHubOAuthAuthorize(w http.ResponseWriter, r *http.Request) {
+	if !s.experimentEnabled(experiments.GitHubUserOAuth) {
+		NotFound(w, "route")
+		return
+	}
 	user, ok := s.requireGitHubOAuthUser(w, r)
 	if !ok {
 		return
@@ -156,7 +205,7 @@ func (s *Server) handleGitHubOAuthAuthorize(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	cfg, herr := s.githubOAuthReady()
-	key, haveKey := s.githubOAuthCookieKey()
+	key, kid, haveKey := s.githubOAuthCookieKey()
 	if herr != nil || !haveKey {
 		writeOAuthHTTPError(w, oauthErr(http.StatusServiceUnavailable, "github_oauth_not_configured", "GitHub OAuth is not configured"))
 		return
@@ -175,7 +224,7 @@ func (s *Server) handleGitHubOAuthAuthorize(w http.ResponseWriter, r *http.Reque
 	http.SetCookie(w, &http.Cookie{
 		Name: githubOAuthStateCookie, Path: githubOAuthCookiePath, MaxAge: int(githubOAuthStateTTL.Seconds()),
 		HttpOnly: true, Secure: true, SameSite: http.SameSiteLaxMode,
-		Value: signOAuthState(key, githubOAuthStatePayload{State: state, Verifier: verifier, UserID: user.ID(), ReturnTo: returnTo,
+		Value: signOAuthState(key, githubOAuthStatePayload{State: state, Verifier: verifier, UserID: user.ID(), ReturnTo: returnTo, Kid: kid,
 			Expires: time.Now().Add(githubOAuthStateTTL).Unix()}),
 	})
 	q := url.Values{}
@@ -207,14 +256,17 @@ func oauthCallbackFail(w http.ResponseWriter, r *http.Request, returnTo string, 
 
 // handleGitHubOAuthCallback: GET /api/v1/github-oauth/callback.
 func (s *Server) handleGitHubOAuthCallback(w http.ResponseWriter, r *http.Request) {
+	if !s.experimentEnabled(experiments.GitHubUserOAuth) {
+		NotFound(w, "route")
+		return
+	}
 	user, ok := s.requireGitHubOAuthUser(w, r)
 	if !ok {
 		return
 	}
 	clearOAuthStateCookie(w)
 	invalid := oauthErr(http.StatusBadRequest, "invalid_state", "the authorization state is missing, expired or invalid")
-	key, haveKey := s.githubOAuthCookieKey()
-	if !haveKey {
+	if _, _, haveKey := s.githubOAuthCookieKey(); !haveKey {
 		writeOAuthHTTPError(w, oauthErr(http.StatusServiceUnavailable, "github_oauth_not_configured", "GitHub OAuth is not configured"))
 		return
 	}
@@ -223,7 +275,7 @@ func (s *Server) handleGitHubOAuthCallback(w http.ResponseWriter, r *http.Reques
 		writeOAuthHTTPError(w, invalid)
 		return
 	}
-	st, valid := verifyOAuthState(key, c.Value, time.Now())
+	st, valid := s.verifyOAuthState(c.Value, time.Now())
 	q := r.URL.Query()
 	if !valid || st.UserID != user.ID() || subtle.ConstantTimeCompare([]byte(st.State), []byte(q.Get("state"))) != 1 || st.State == "" {
 		writeOAuthHTTPError(w, invalid)
@@ -246,28 +298,7 @@ func (s *Server) handleGitHubOAuthCallback(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	ctx := r.Context()
-	resp, err := s.tokenRequest(ctx, cfg, "exchange", url.Values{"code": {code}, "redirect_uri": {cfg.RedirectURL}, "code_verifier": {st.Verifier}})
-	if err != nil {
-		var ae *githubOAuthAPIError
-		if errors.As(err, &ae) && ae.Code == "bad_verification_code" {
-			fail(oauthErr(http.StatusBadRequest, "invalid_grant", "the authorization code is invalid or expired"))
-			return
-		}
-		fail(oauthErr(http.StatusBadGateway, "github_exchange_failed", "GitHub token exchange failed"))
-		return
-	}
-	g, err := parseGrant(resp, time.Now())
-	if err != nil {
-		fail(oauthErr(http.StatusBadGateway, "github_exchange_failed", "GitHub token exchange failed"))
-		return
-	}
-	prof, err := s.fetchGitHubProfile(ctx, cfg, g.Access)
-	if err != nil {
-		s.bestEffortRevoke(ctx, cfg, "token", g.Access)
-		fail(oauthErr(http.StatusBadGateway, "github_profile_failed", "failed to read the GitHub profile"))
-		return
-	}
-	if he := s.connectGitHubOAuth(ctx, cfg, user.ID(), g, prof); he != nil {
+	if he := s.connectGitHubOAuth(ctx, cfg, user.ID(), code, st.Verifier); he != nil {
 		fail(he)
 		return
 	}
