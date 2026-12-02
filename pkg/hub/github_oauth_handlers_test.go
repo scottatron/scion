@@ -549,6 +549,18 @@ func TestGitHubOAuth_CipherDisabledStoresNothing(t *testing.T) {
 	assert.Contains(t, st.Body.String(), `"configured":false`)
 }
 
+func TestGitHubOAuth_StatusShowsGrantWhenMisconfigured(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	e.srv.cipher = nil
+
+	st := e.do(e.user, http.MethodGet, "/api/v1/github-oauth/status", "", nil)
+	require.Equal(t, http.StatusOK, st.Code)
+	assert.Contains(t, st.Body.String(), `"configured":false`)
+	assert.Contains(t, st.Body.String(), `"status":"connected"`)
+	assert.Contains(t, st.Body.String(), `"generation":1`)
+}
+
 func TestGitHubOAuth_AgentIdentityForbidden(t *testing.T) {
 	e := newGHOAuthEnv(t)
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/github-oauth/status", nil)
