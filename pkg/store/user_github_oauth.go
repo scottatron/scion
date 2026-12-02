@@ -16,8 +16,13 @@ package store
 
 import (
 	"context"
+	"errors"
 	"time"
 )
+
+// ErrGitHubAccountInUse is returned by UpdateUserGitHubOAuth when another Hub
+// user already holds an active grant for the same GitHub account.
+var ErrGitHubAccountInUse = errors.New("github account already linked to another user")
 
 // UserGitHubOAuth status values (docs/specs/github-oauth-broker-contract.md §2.1).
 const (
