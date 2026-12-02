@@ -416,6 +416,7 @@ func (s *Server) connectGitHubOAuth(ctx context.Context, cfg githubOAuthSettings
 	})
 	if err != nil {
 		var he *githubOAuthHTTPError
+		oauthMetrics.inc(MetricGitHubOAuthConnect, connectResultLabel(err))
 		switch {
 		case errors.As(err, &he):
 			if revokeNew {
@@ -437,10 +438,24 @@ func (s *Server) connectGitHubOAuth(ctx context.Context, cfg githubOAuthSettings
 			return oauthErr(http.StatusInternalServerError, ErrCodeInternalError, "failed to save GitHub connection")
 		}
 	}
+	oauthMetrics.inc(MetricGitHubOAuthConnect, "success")
 	if oldAccess != "" {
 		s.bestEffortRevoke(ctx, cfg, "token", oldAccess)
 	}
 	return nil
+}
+
+func connectResultLabel(err error) string {
+	var he *githubOAuthHTTPError
+	switch {
+	case errors.As(err, &he) && he.Code == "github_account_mismatch":
+		return "account_mismatch"
+	case errors.As(err, &he) && he.Code == "github_disconnect_pending":
+		return "disconnect_pending"
+	case errors.Is(err, ErrOAuthBusy):
+		return "busy"
+	}
+	return "error"
 }
 
 func (s *Server) bestEffortRevoke(ctx context.Context, cfg githubOAuthSettings, kind, access string) {
@@ -516,6 +531,7 @@ func (s *Server) rotateLocked(ctx context.Context, cfg githubOAuthSettings, row 
 		}
 	}
 	slog.Error("github oauth refresh commit failed after exchange", "user_id", row.UserID, "attempts", len(githubOAuthCommitRetryDelays)+1)
+	oauthMetrics.inc(MetricGitHubOAuthRefreshFailure, "post_exchange_commit_failed")
 	*g = oauthGrant{}
 	return nil, 0, ErrGitHubTokenUnavailable
 }
@@ -526,6 +542,21 @@ func (s *Server) rotateLocked(ctx context.Context, cfg githubOAuthSettings, row 
 var ErrGitHubRevokePending = errors.New("github oauth: revoke pending")
 
 func (s *Server) disconnectGitHubOAuth(ctx context.Context, cfg githubOAuthSettings, userID string) error {
+	err := s.disconnectGitHubOAuthInner(ctx, cfg, userID)
+	switch {
+	case err == nil:
+		oauthMetrics.inc(MetricGitHubOAuthDisconnect, "success")
+	case errors.Is(err, ErrGitHubRevokePending):
+		oauthMetrics.inc(MetricGitHubOAuthDisconnect, "revoke_pending")
+	case errors.Is(err, ErrOAuthBusy):
+		oauthMetrics.inc(MetricGitHubOAuthDisconnect, "busy")
+	default:
+		oauthMetrics.inc(MetricGitHubOAuthDisconnect, "error")
+	}
+	return err
+}
+
+func (s *Server) disconnectGitHubOAuthInner(ctx context.Context, cfg githubOAuthSettings, userID string) error {
 	st := s.githubOAuthStore()
 	return s.githubOAuthLocker().withLock(ctx, userID, func(ctx context.Context) error {
 		row, err := st.GetUserGitHubOAuth(ctx, userID)
@@ -609,6 +640,7 @@ func (s *Server) sweepRevokingGitHubOAuth(ctx context.Context) {
 	}
 	for _, r := range rows {
 		if err := s.disconnectGitHubOAuth(ctx, cfg, r.UserID); err != nil {
+			oauthMetrics.inc(MetricGitHubOAuthRevokeRetry, "pending")
 			slog.Warn("github oauth revoke sweep: retry pending", "user_id", r.UserID, "error", err)
 		}
 	}
