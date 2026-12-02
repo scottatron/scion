@@ -2438,6 +2438,7 @@ type Server struct {
 	githubOAuthLock      *userOAuthLocker
 	githubOAuthClient    *http.Client
 	githubOAuthTestHooks *githubOAuthHooks
+	githubOAuthSweep     githubOAuthSweepState
 	// downloadKeys sign skill file capability URLs (#1792); artifactViewKeys
 	// sign artifact view capabilities (pkg/artifacts RouteView);
 	// attachmentDeliveryKeys sign attachment delivery capabilities
