@@ -110,6 +110,10 @@ func commandRequiresProject(cmd *cobra.Command) bool {
 	if parentName == "auth" && commandInSubtree(cmd, "hub") {
 		return false
 	}
+	// hub github connect/status/disconnect act on the user's GitHub link.
+	if parentName == "github" && commandInSubtree(cmd, "hub") {
+		return false
+	}
 	if parentName == "hub" && isTopLevel(cmd.Parent()) && hubUserLevelCommands[cmdName] {
 		return false
 	}
