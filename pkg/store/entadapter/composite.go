@@ -334,6 +334,8 @@ func newTxCompositeStore(tx *ent.Tx) *CompositeStore {
 	txStore.HubSettingStore.inTx = true
 	txStore.JiraServiceAccountStore.inTx = true
 	txStore.PricingConfigStore.inTx = true
+	txStore.UserGitHubOAuthStore.inTx = true
+	txStore.UserGitHubOAuthStore.txFencedWrite = &txStore.SecretStore.txFencedWrite
 	return txStore
 }
 
