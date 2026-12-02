@@ -18,9 +18,11 @@ package entadapter
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/secret/secretenvelope"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 	"github.com/GoogleCloudPlatform/scion/pkg/store/enttest"
 	"github.com/google/uuid"
@@ -110,5 +112,49 @@ func TestUserGitHubOAuthStore_ScanAndReplace(t *testing.T) {
 	row, _ := cs.GetUserGitHubOAuth(ctx, uid)
 	if row.AccessTokenEnc != "a2" || row.Generation != 1 {
 		t.Fatalf("replace must not change generation: %+v", row)
+	}
+}
+
+func TestUserGitHubOAuthStore_EncryptionPolicyFence(t *testing.T) {
+	ctx := context.Background()
+	cs, uid := newUserOAuthTestStore(t)
+	if _, err := cs.EnsureUserGitHubOAuth(ctx, uid); err != nil {
+		t.Fatal(err)
+	}
+	v2 := func(kid string) string {
+		return secretenvelope.FormatV2Value(kid, make([]byte, secretenvelope.NonceSize+secretenvelope.TagSize+8))
+	}
+	exp := time.Now().Add(time.Hour)
+	tokens := func(a, r string) *store.UserGitHubOAuthTokens {
+		return &store.UserGitHubOAuthTokens{AccessEnc: a, RefreshEnc: r, AccessExpiresAt: exp, RefreshExpiresAt: exp}
+	}
+
+	// No policy row: any ciphertext is accepted.
+	ok, err := cs.UpdateUserGitHubOAuth(ctx, uid, store.UserGitHubOAuthCond{Generation: 0}, store.UserGitHubOAuthPatch{
+		Status: store.GitHubOAuthStatusConnected, BumpGeneration: true, Tokens: tokens("legacy-a", "legacy-r"),
+	})
+	if err != nil || !ok {
+		t.Fatalf("no policy: ok=%v err=%v", ok, err)
+	}
+
+	if applied, err := cs.UpdateEncryptionPolicy(ctx, 0, racePolicy(1, "k1")); err != nil || !applied {
+		t.Fatalf("policy: %v %v", applied, err)
+	}
+
+	ok, err = cs.UpdateUserGitHubOAuth(ctx, uid, store.UserGitHubOAuthCond{Generation: 1}, store.UserGitHubOAuthPatch{Tokens: tokens(v2("k9"), v2("k1"))})
+	if !errors.Is(err, store.ErrEncryptionPolicyMismatch) || ok {
+		t.Fatalf("disallowed writer kid: ok=%v err=%v", ok, err)
+	}
+	ok, err = cs.UpdateUserGitHubOAuth(ctx, uid, store.UserGitHubOAuthCond{Generation: 1}, store.UserGitHubOAuthPatch{Tokens: tokens(v2("k1"), v2("k1"))})
+	if err != nil || !ok {
+		t.Fatalf("allowed writer kid: ok=%v err=%v", ok, err)
+	}
+
+	row, _ := cs.GetUserGitHubOAuth(ctx, uid)
+	if ok, err := cs.ReplaceUserGitHubOAuthCiphertext(ctx, uid, "access", row.AccessTokenEnc, "plain"); !errors.Is(err, store.ErrEncryptionPolicyMismatch) || ok {
+		t.Fatalf("replace with disallowed value: ok=%v err=%v", ok, err)
+	}
+	if ok, err := cs.ReplaceUserGitHubOAuthCiphertext(ctx, uid, "access", row.AccessTokenEnc, v2("k1")); err != nil || !ok {
+		t.Fatalf("replace with allowed value: ok=%v err=%v", ok, err)
 	}
 }
