@@ -75,6 +75,15 @@ func TestHubGitHubStatus_Unconnected(t *testing.T) {
 	assert.Contains(t, out.String(), "scion hub github connect")
 }
 
+func TestHubGitHubStatus_NotConfiguredStillShowsGrant(t *testing.T) {
+	svc := &fakeGitHubOAuthSvc{statuses: []*hubclient.GitHubOAuthStatus{{Status: "revoking", Connected: true, GitHubLogin: "octo"}}}
+	var out bytes.Buffer
+	require.NoError(t, runHubGitHubStatus(context.Background(), svc, &out))
+	assert.Contains(t, out.String(), "not configured")
+	assert.Contains(t, out.String(), "revoking")
+	assert.Contains(t, out.String(), "octo")
+}
+
 // httpStatusSvc builds a real hubclient against an httptest server whose
 // status endpoint is driven by handler.
 func httpStatusSvc(t *testing.T, handler http.HandlerFunc) hubclient.GitHubOAuthService {
