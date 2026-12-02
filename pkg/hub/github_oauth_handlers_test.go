@@ -728,7 +728,7 @@ func TestGitHubOAuth_StateCookieAttributes(t *testing.T) {
 
 func TestGitHubOAuth_ManagedKeyringCookieKey(t *testing.T) {
 	e := newGHOAuthEnv(t)
-	clk := &jkClock{t: time.Now()}
+	clk := &jkClock{t: jkT0}
 	ring := jkRing(t, "versioned", "gen2", []string{"legacy"},
 		jkEntry{id: "legacy", secret: jkLegacySecret, signUntil: jkAt(time.Hour), verifyUntl: jkAt(2 * time.Hour)},
 		jkEntry{id: "gen2", secret: jkGen2Secret})
@@ -744,7 +744,10 @@ func TestGitHubOAuth_ManagedKeyringCookieKey(t *testing.T) {
 
 	// A cookie signed under the still-verifiable previous generation survives rotation.
 	payload.Kid = "legacy"
-	_, ok = e.srv.verifyOAuthState(signOAuthState(deriveOAuthCookieKey([]byte(jkLegacySecret)), payload), clk.t)
+	us := e.srv.userTokenService
+	legacy := us.ring.ring.Candidates(us.ring.purpose, "legacy", clk.t)
+	require.Len(t, legacy, 1)
+	_, ok = e.srv.verifyOAuthState(signOAuthState(deriveOAuthCookieKey(legacy[0].Bytes()), payload), clk.t)
 	assert.True(t, ok)
 
 	// A cookie signed with an unrelated key is rejected.
