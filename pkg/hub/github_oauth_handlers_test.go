@@ -314,13 +314,10 @@ func TestGitHubOAuth_AccountMismatch(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "running_agents")
 
 	// Stopping only the parent leaves the --allow-progeny descendant live.
-	require.NoError(t, e.st.UpdateAgent(context.Background(), &store.Agent{ID: parent.ID, Name: "a1", Slug: "a1", ProjectID: proj.ID, CreatedBy: e.user.ID, Phase: "stopped", AppliedConfig: parent.AppliedConfig}))
+	e.stopAgent(parent.ID)
 	assert.Equal(t, http.StatusConflict, e.connect(e.user).Code)
 
-	for _, a := range []*store.Agent{child} {
-		a.Phase = "stopped"
-		require.NoError(t, e.st.UpdateAgent(context.Background(), a))
-	}
+	e.stopAgent(child.ID)
 	assert.Equal(t, http.StatusFound, e.connect(e.user).Code)
 	assert.Equal(t, "mallory", e.row().GitHubLogin)
 }
@@ -510,4 +507,12 @@ func TestGitHubOAuth_StatusLifecycleAndNoTokenLeak(t *testing.T) {
 		e.srv.Handler().ServeHTTP(rec, httptest.NewRequest(p.method, p.path, nil))
 		assert.Equal(t, http.StatusUnauthorized, rec.Code, p.path)
 	}
+}
+
+func (e *ghOAuthEnv) stopAgent(id string) {
+	e.t.Helper()
+	a, err := e.st.GetAgent(context.Background(), id)
+	require.NoError(e.t, err)
+	a.Phase = "stopped"
+	require.NoError(e.t, e.st.UpdateAgent(context.Background(), a))
 }
