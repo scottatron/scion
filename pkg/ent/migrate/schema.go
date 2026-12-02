@@ -5655,6 +5655,14 @@ var (
 					Where: "status = 'revoking'",
 				},
 			},
+			{
+				Name:    "usergithuboauth_github_user_id",
+				Unique:  true,
+				Columns: []*schema.Column{UserGithubOauthColumns[4]},
+				Annotation: &entsql.IndexAnnotation{
+					Where: "github_user_id IS NOT NULL AND status IN ('connected', 'revoking', 'reauth_required')",
+				},
+			},
 		},
 	}
 	// UserTerminalWorkspacesColumns holds the columns for the "user_terminal_workspaces" table.

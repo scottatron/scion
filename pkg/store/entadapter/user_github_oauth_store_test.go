@@ -158,3 +158,36 @@ func TestUserGitHubOAuthStore_EncryptionPolicyFence(t *testing.T) {
 		t.Fatalf("replace with allowed value: ok=%v err=%v", ok, err)
 	}
 }
+
+func TestUserGitHubOAuthStore_GitHubAccountUniqueAmongActiveRows(t *testing.T) {
+	ctx := context.Background()
+	cs, a := newUserOAuthTestStore(t)
+	b := &store.User{ID: uuid.NewString(), Email: "b@example.com", DisplayName: "B", Role: "member", Status: "active"}
+	if err := cs.CreateUser(ctx, b); err != nil {
+		t.Fatalf("create user: %v", err)
+	}
+	exp := time.Now().Add(time.Hour)
+	connect := func(uid string) (bool, error) {
+		if _, err := cs.EnsureUserGitHubOAuth(ctx, uid); err != nil {
+			t.Fatalf("ensure: %v", err)
+		}
+		return cs.UpdateUserGitHubOAuth(ctx, uid, store.UserGitHubOAuthCond{Generation: 0}, store.UserGitHubOAuthPatch{
+			Status: store.GitHubOAuthStatusConnected, BumpGeneration: true,
+			Identity: &store.UserGitHubOAuthIdentity{GitHubUserID: 7, Login: "octo"},
+			Tokens:   &store.UserGitHubOAuthTokens{AccessEnc: "a", RefreshEnc: "r", AccessExpiresAt: exp, RefreshExpiresAt: exp},
+		})
+	}
+	if ok, err := connect(a); err != nil || !ok {
+		t.Fatalf("first connect: %v %v", ok, err)
+	}
+	if _, err := connect(b.ID); !errors.Is(err, store.ErrGitHubAccountInUse) {
+		t.Fatalf("second user on the same account: want ErrGitHubAccountInUse, got %v", err)
+	}
+	// An unconnected row keeps the id only as history, so the account frees up.
+	if ok, err := cs.UpdateUserGitHubOAuth(ctx, a, store.UserGitHubOAuthCond{Generation: 1}, store.UserGitHubOAuthPatch{Status: store.GitHubOAuthStatusUnconnected, WipeTokens: true}); err != nil || !ok {
+		t.Fatalf("disconnect: %v %v", ok, err)
+	}
+	if ok, err := connect(b.ID); err != nil || !ok {
+		t.Fatalf("connect after release: %v %v", ok, err)
+	}
+}
