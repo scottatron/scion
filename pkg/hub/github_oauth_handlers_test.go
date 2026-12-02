@@ -438,8 +438,7 @@ func TestGitHubOAuth_ConcurrentConnectDisconnectKeepsGenerationMonotonic(t *test
 		go func(i int) {
 			defer wg.Done()
 			if i%2 == 0 {
-				g := &oauthGrant{Access: fmt.Sprintf("ghu_c%d", i), Refresh: fmt.Sprintf("ghr_c%d", i), AccessExp: time.Now().Add(8 * time.Hour), RefreshExp: time.Now().Add(24 * time.Hour)}
-				_ = e.srv.connectGitHubOAuth(ctx, cfg, e.user.ID, g, &githubProfile{ID: 101, Login: "octo"})
+				_ = e.srv.connectGitHubOAuth(ctx, cfg, e.user.ID, "good", "verifier")
 			} else {
 				_ = e.srv.disconnectGitHubOAuth(ctx, cfg, e.user.ID)
 			}
@@ -565,7 +564,9 @@ func TestGitHubOAuth_DisconnectDecryptFailureKeepsCiphertext(t *testing.T) {
 	e := newGHOAuthEnv(t)
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
 	row := e.row()
-	ok, err := e.srv.githubOAuthStore().ReplaceUserGitHubOAuthCiphertext(context.Background(), e.user.ID, "access", row.AccessTokenEnc, "not-decryptable")
+	ok, err := e.srv.githubOAuthStore().UpdateUserGitHubOAuth(context.Background(), e.user.ID, store.UserGitHubOAuthCond{Generation: row.Generation},
+		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{AccessEnc: "not-decryptable", RefreshEnc: row.RefreshTokenEnc,
+			AccessExpiresAt: time.Now().Add(time.Hour), RefreshExpiresAt: time.Now().Add(24 * time.Hour)}})
 	require.NoError(t, err)
 	require.True(t, ok)
 
