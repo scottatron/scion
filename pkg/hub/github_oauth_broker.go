@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -389,7 +390,8 @@ func (s *Server) connectGitHubOAuth(ctx context.Context, cfg githubOAuthSettings
 		g, err = parseGrant(resp, time.Now())
 		if err != nil {
 			g = nil
-			return oauthErr(http.StatusBadGateway, "github_exchange_failed", "GitHub token exchange failed")
+			s.bestEffortRevoke(ctx, cfg, "token", resp.AccessToken)
+			return oauthErr(http.StatusBadGateway, "github_oauth_misconfigured", "GitHub returned an unexpected token response; check the GitHub App token settings")
 		}
 		prof, err := s.fetchGitHubProfile(ctx, cfg, g.Access)
 		if err != nil {
@@ -524,7 +526,8 @@ func (s *Server) rotateLocked(ctx context.Context, cfg githubOAuthSettings, row 
 	// No network or blocking I/O between here and the commit.
 	g, err := parseGrant(resp, time.Now())
 	if err != nil {
-		return nil, 0, ErrGitHubRefreshFailed
+		s.bestEffortRevoke(ctx, cfg, "token", resp.AccessToken)
+		return nil, 0, ErrGitHubOAuthMisconfigured
 	}
 	sealed, err := s.sealGrant(g)
 	if err != nil {
@@ -554,7 +557,20 @@ func (s *Server) rotateLocked(ctx context.Context, cfg githubOAuthSettings, row 
 		}
 	}
 	slog.Error("github oauth refresh commit failed after exchange", "user_id", row.UserID, "attempts", len(githubOAuthCommitRetryDelays)+1)
-	oauthMetrics.inc(MetricGitHubOAuthRefreshFailure, "post_exchange_commit_failed")
+	oauthMetrics.inc(MetricGitHubOAuthRefreshFailure, "commit_failed")
+	// The exchange consumed the stored refresh token, so the stored grant is
+	// dead and the new one was never persisted (contract §3.4 step 8): revoke
+	// the orphaned token, then force re-auth rather than leaving a row whose
+	// refresh token will fail forever. A revoking row stays revoking so the
+	// disconnect sweep can finish it.
+	s.bestEffortRevoke(ctx, cfg, "token", g.Access)
+	if guardStatus != store.GitHubOAuthStatusRevoking {
+		reason := "refresh_commit_failed"
+		if _, err := st.UpdateUserGitHubOAuth(context.WithoutCancel(ctx), row.UserID, store.UserGitHubOAuthCond{Generation: row.Generation, Status: guardStatus},
+			store.UserGitHubOAuthPatch{Status: store.GitHubOAuthStatusReauthRequired, BumpGeneration: true, WipeTokens: true, StatusReason: &reason, ClearRefreshAttempt: true}); err != nil {
+			slog.Error("github oauth: could not mark reauth_required after commit failure", "user_id", row.UserID, "error", err)
+		}
+	}
 	*g = oauthGrant{}
 	return nil, 0, ErrGitHubTokenUnavailable
 }
@@ -662,6 +678,58 @@ func (s *Server) disconnectGitHubOAuthInner(ctx context.Context, cfg githubOAuth
 	})
 }
 
+// Sweep retry pacing (contract §3.6): a user whose retry keeps failing is
+// retried at exponentially growing intervals, and a tick stops before it can
+// overrun the one-minute schedule interval.
+var (
+	githubOAuthSweepBackoffBase = time.Minute
+	githubOAuthSweepBackoffMax  = 30 * time.Minute
+	githubOAuthSweepTickBudget  = 50 * time.Second
+)
+
+type githubOAuthSweepEntry struct {
+	attempts int
+	nextAt   time.Time
+}
+
+// githubOAuthSweepState is in-memory only; losing it on restart merely
+// restarts the backoff.
+type githubOAuthSweepState struct {
+	mu      sync.Mutex
+	entries map[string]githubOAuthSweepEntry
+}
+
+func (st *githubOAuthSweepState) due(userID string, now time.Time) bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	e, ok := st.entries[userID]
+	return !ok || !now.Before(e.nextAt)
+}
+
+func (st *githubOAuthSweepState) failed(userID string, now time.Time) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.entries == nil {
+		st.entries = map[string]githubOAuthSweepEntry{}
+	}
+	e := st.entries[userID]
+	e.attempts++
+	d := githubOAuthSweepBackoffMax
+	if e.attempts < 16 {
+		if v := githubOAuthSweepBackoffBase << (e.attempts - 1); v < d {
+			d = v
+		}
+	}
+	e.nextAt = now.Add(d)
+	st.entries[userID] = e
+}
+
+func (st *githubOAuthSweepState) clear(userID string) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	delete(st.entries, userID)
+}
+
 // sweepRevokingGitHubOAuth retries stuck disconnects (contract §3.6).
 func (s *Server) sweepRevokingGitHubOAuth(ctx context.Context) {
 	st := s.githubOAuthStore()
@@ -674,13 +742,33 @@ func (s *Server) sweepRevokingGitHubOAuth(ctx context.Context) {
 		slog.Error("github oauth revoke sweep: list failed", "error", err)
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, githubOAuthSweepTickBudget)
+	defer cancel()
+	pending := make(map[string]struct{}, len(rows))
 	for _, r := range rows {
+		pending[r.UserID] = struct{}{}
+		if ctx.Err() != nil {
+			break
+		}
+		if !s.githubOAuthSweep.due(r.UserID, time.Now()) {
+			continue
+		}
 		gen := r.Generation
 		if err := s.disconnectGitHubOAuthExpecting(ctx, cfg, r.UserID, &gen); err != nil {
+			s.githubOAuthSweep.failed(r.UserID, time.Now())
 			oauthMetrics.inc(MetricGitHubOAuthRevokeRetry, "pending")
 			slog.Warn("github oauth revoke sweep: retry pending", "user_id", r.UserID, "error", err)
+			continue
+		}
+		s.githubOAuthSweep.clear(r.UserID)
+	}
+	s.githubOAuthSweep.mu.Lock()
+	for id := range s.githubOAuthSweep.entries {
+		if _, ok := pending[id]; !ok {
+			delete(s.githubOAuthSweep.entries, id)
 		}
 	}
+	s.githubOAuthSweep.mu.Unlock()
 }
 
 const githubOAuthRevokeSweepName = "github-oauth-revoke-retry"

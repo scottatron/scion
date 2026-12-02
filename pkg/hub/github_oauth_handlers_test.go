@@ -21,6 +21,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -30,7 +31,6 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -58,6 +58,10 @@ type fakeOAuthGitHub struct {
 	revokeCode int
 	refreshErr string // OAuth error code returned on refresh
 	tokenCode  int    // overrides the token endpoint HTTP status when non-zero
+	badGrant   bool   // token endpoint returns a response parseGrant rejects
+
+	inflightExchanges    int
+	maxInflightExchanges int
 
 	challenge    string     // S256 code_challenge from the last authorize redirect
 	lastExchange url.Values // form of the last authorization-code exchange
@@ -99,6 +103,18 @@ func (f *fakeOAuthGitHub) RoundTrip(req *http.Request) (*http.Response, error) {
 			}
 		}
 		f.seq++
+		if f.badGrant {
+			return reply(200, fmt.Sprintf(`{"access_token":"ghu_%d","refresh_token":"","expires_in":0}`, f.seq))
+		}
+		if form.Get("grant_type") != "refresh_token" {
+			// Widen the window so an unserialized exchange would overlap.
+			f.inflightExchanges++
+			f.maxInflightExchanges = max(f.maxInflightExchanges, f.inflightExchanges)
+			f.mu.Unlock()
+			time.Sleep(2 * time.Millisecond)
+			f.mu.Lock()
+			f.inflightExchanges--
+		}
 		return reply(200, fmt.Sprintf(`{"access_token":"ghu_%d","refresh_token":"ghr_%d","expires_in":28800,"refresh_token_expires_in":15811200}`, f.seq, f.seq))
 	case req.Method == http.MethodGet && req.URL.Path == "/user":
 		f.userCalls++
@@ -447,7 +463,47 @@ func TestGitHubOAuth_ConcurrentConnectDisconnectKeepsGenerationMonotonic(t *test
 	require.Nil(t, herr)
 	ctx := context.Background()
 
-	var last atomic.Int64
+	// Invariant: a generation never maps to two different access tokens, and
+	// the generation never moves backwards.
+	var mu sync.Mutex
+	tokenAtGen := map[int64]string{}
+	var last int64
+	observe := func() {
+		r, err := e.srv.githubOAuthStore().GetUserGitHubOAuth(ctx, e.user.ID)
+		if err != nil {
+			return
+		}
+		plain := ""
+		if r.AccessTokenEnc != "" {
+			plain, _ = e.srv.cipher.Decrypt(r.AccessTokenEnc)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if prev, ok := tokenAtGen[r.Generation]; ok && plain != "" && prev != "" && prev != plain {
+			t.Errorf("generation %d maps to two different access tokens", r.Generation)
+		}
+		if plain != "" {
+			tokenAtGen[r.Generation] = plain
+		}
+		if r.Generation < last {
+			t.Errorf("generation went backwards: %d < %d", r.Generation, last)
+		}
+		last = max(last, r.Generation)
+	}
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				observe()
+			}
+		}
+	}()
+
 	var wg sync.WaitGroup
 	for i := 0; i < 8; i++ {
 		wg.Add(1)
@@ -458,24 +514,22 @@ func TestGitHubOAuth_ConcurrentConnectDisconnectKeepsGenerationMonotonic(t *test
 			} else {
 				_ = e.srv.disconnectGitHubOAuth(ctx, cfg, e.user.ID)
 			}
-			r, err := e.srv.githubOAuthStore().GetUserGitHubOAuth(ctx, e.user.ID)
-			if err == nil {
-				for {
-					prev := last.Load()
-					if r.Generation <= prev || last.CompareAndSwap(prev, r.Generation) {
-						break
-					}
-				}
-			}
+			observe()
 		}(i)
 	}
 	wg.Wait()
+	close(stop)
+	<-done
+	observe()
+
 	row := e.row()
 	assert.Contains(t, []string{store.GitHubOAuthStatusConnected, store.GitHubOAuthStatusUnconnected}, row.Status)
-	assert.GreaterOrEqual(t, row.Generation, last.Load())
 	if row.Status == store.GitHubOAuthStatusUnconnected {
 		assert.Empty(t, row.AccessTokenEnc)
 	}
+	e.gh.mu.Lock()
+	defer e.gh.mu.Unlock()
+	assert.Equal(t, 1, e.gh.maxInflightExchanges, "per-user lock must serialize exchanges")
 }
 
 func TestGitHubOAuth_CipherDisabledStoresNothing(t *testing.T) {
@@ -680,12 +734,22 @@ func TestGitHubOAuth_ManagedKeyringCookieKey(t *testing.T) {
 		jkEntry{id: "gen2", secret: jkGen2Secret})
 	e.srv.userTokenService = jkUserSvc(t, ring, clk, UserTokenConfig{})
 
-	_, kid, ok := e.srv.githubOAuthCookieKey()
+	key, kid, ok := e.srv.githubOAuthCookieKey()
 	require.True(t, ok)
 	assert.Equal(t, "gen2", kid, "cookie signed under the active ring key")
-	rec := e.connect(e.user)
-	require.Equal(t, http.StatusFound, rec.Code, rec.Body.String())
-	assert.Equal(t, store.GitHubOAuthStatusConnected, e.row().Status)
+	payload := githubOAuthStatePayload{State: "s", Verifier: "v", UserID: "u", ReturnTo: "/", Expires: clk.t.Add(time.Minute).Unix(), Kid: kid}
+	got, ok := e.srv.verifyOAuthState(signOAuthState(key, payload), clk.t)
+	require.True(t, ok)
+	assert.Equal(t, "v", got.Verifier)
+
+	// A cookie signed under the still-verifiable previous generation survives rotation.
+	payload.Kid = "legacy"
+	_, ok = e.srv.verifyOAuthState(signOAuthState(deriveOAuthCookieKey([]byte(jkLegacySecret)), payload), clk.t)
+	assert.True(t, ok)
+
+	// A cookie signed with an unrelated key is rejected.
+	_, ok = e.srv.verifyOAuthState(signOAuthState([]byte("not-the-key-not-the-key-not-the!"), payload), clk.t)
+	assert.False(t, ok)
 }
 
 func TestGitHubOAuth_DisconnectRevoke422KeepsRevoking(t *testing.T) {
@@ -717,4 +781,59 @@ func TestGitHubOAuth_AccountInUseByAnotherUser(t *testing.T) {
 	// Once the first user disconnects, the account is free again.
 	require.Equal(t, http.StatusNoContent, e.do(e.user, http.MethodDelete, "/api/v1/github-oauth", "", nil).Code)
 	assert.Equal(t, http.StatusFound, e.connect(other).Code)
+}
+
+func TestGitHubOAuth_RotateCommitFailureForcesReauthAndRevokesNewToken(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	expireAccessToken(t, e)
+	cfg, herr := e.srv.githubOAuthReady()
+	require.Nil(t, herr)
+	e.srv.githubOAuthTestHooks = &githubOAuthHooks{CommitFault: func(int) error { return errors.New("db down") }}
+	before := e.row()
+
+	g, _, err := e.srv.rotateLocked(context.Background(), cfg, before, store.GitHubOAuthStatusConnected)
+	require.ErrorIs(t, err, ErrGitHubTokenUnavailable)
+	assert.Nil(t, g)
+
+	after := e.row()
+	assert.Equal(t, store.GitHubOAuthStatusReauthRequired, after.Status)
+	assert.Empty(t, after.AccessTokenEnc)
+	assert.Empty(t, after.RefreshTokenEnc)
+	assert.Equal(t, before.Generation+1, after.Generation)
+	e.gh.mu.Lock()
+	defer e.gh.mu.Unlock()
+	assert.Contains(t, e.gh.revoked, "token:ghu_2", "orphaned refreshed token revoked")
+}
+
+func TestGitHubOAuth_SweepBacksOffFailingUser(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	e.gh.revokeCode = http.StatusBadGateway
+	require.Equal(t, http.StatusBadGateway, e.do(e.user, http.MethodDelete, "/api/v1/github-oauth", "", nil).Code)
+	prevAge := githubOAuthRevokeSweepAge
+	githubOAuthRevokeSweepAge = -time.Minute
+	t.Cleanup(func() { githubOAuthRevokeSweepAge = prevAge })
+
+	base := e.gh.revokes("grant")
+	e.srv.sweepRevokingGitHubOAuth(context.Background())
+	assert.Equal(t, base+1, e.gh.revokes("grant"), "first sweep retries")
+	e.srv.sweepRevokingGitHubOAuth(context.Background())
+	assert.Equal(t, base+1, e.gh.revokes("grant"), "second sweep is inside the backoff window")
+
+	e.srv.githubOAuthSweep.mu.Lock()
+	e.srv.githubOAuthSweep.entries[e.user.ID] = githubOAuthSweepEntry{attempts: 1, nextAt: time.Now().Add(-time.Second)}
+	e.srv.githubOAuthSweep.mu.Unlock()
+	e.srv.sweepRevokingGitHubOAuth(context.Background())
+	assert.Equal(t, base+2, e.gh.revokes("grant"), "retried once the backoff elapsed")
+}
+
+func TestGitHubOAuth_UnparseableGrantRevokesTokenAndReportsMisconfigured(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	e.gh.badGrant = true
+	rec := e.connect(e.user)
+	assert.Equal(t, http.StatusBadGateway, rec.Code)
+	assert.Equal(t, "github_oauth_misconfigured", oauthErrCode(t, rec))
+	assert.Equal(t, 1, e.gh.revokes("token"))
+	assert.Equal(t, store.GitHubOAuthStatusUnconnected, e.row().Status)
 }
