@@ -204,6 +204,9 @@ func (s *UserGitHubOAuthStore) updateUserGitHubOAuth(ctx context.Context, c *ent
 	}
 	n, err := u.Save(ctx)
 	if err != nil {
+		if p.Identity != nil && ent.IsConstraintError(err) {
+			return false, store.ErrGitHubAccountInUse
+		}
 		return false, fmt.Errorf("update user github oauth: %w", err)
 	}
 	return n > 0, nil

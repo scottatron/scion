@@ -128,6 +128,14 @@ func (UserGitHubOAuth) Indexes() []ent.Index {
 			Annotations(
 				entsql.IndexWhere("status = 'revoking'"),
 			),
+		// One active Scion user per GitHub account: otherwise disconnecting
+		// user A would revoke the app grant that user B holds for the same
+		// account. Unconnected rows keep github_user_id as history only.
+		index.Fields("github_user_id").
+			Unique().
+			Annotations(
+				entsql.IndexWhere("github_user_id IS NOT NULL AND status IN ('connected', 'revoking', 'reauth_required')"),
+			),
 	}
 }
 

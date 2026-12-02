@@ -287,7 +287,7 @@ func noreplyEmail(p *githubProfile) string {
 }
 
 // revokeAtGitHub calls DELETE /applications/{client_id}/{grant|token}. nil
-// means the token/grant is gone (204/404/422); errGitHubTransient for
+// means the token/grant is gone (204/404); errGitHubTransient for
 // network/5xx; errGitHubRevokeRejected for any other 4xx, including 401, which
 // means the application's client credentials were rejected and says nothing
 // about the grant.
@@ -308,8 +308,7 @@ func (s *Server) revokeAtGitHub(ctx context.Context, cfg githubOAuthSettings, ki
 	defer resp.Body.Close()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	switch {
-	case resp.StatusCode == http.StatusNoContent, resp.StatusCode == http.StatusNotFound,
-		resp.StatusCode == http.StatusUnprocessableEntity:
+	case resp.StatusCode == http.StatusNoContent, resp.StatusCode == http.StatusNotFound:
 		return nil
 	case resp.StatusCode >= 500:
 		return errGitHubTransient
@@ -431,6 +430,11 @@ func (s *Server) connectGitHubOAuth(ctx context.Context, cfg githubOAuthSettings
 			Identity: &store.UserGitHubOAuthIdentity{GitHubUserID: prof.ID, Login: prof.Login, DisplayName: firstNonEmpty(prof.Name, prof.Login), NoreplyEmail: noreplyEmail(prof)},
 			Tokens:   sealed, ConnectedAt: &now, ClearRefreshAttempt: true,
 		})
+		if errors.Is(err, store.ErrGitHubAccountInUse) {
+			e := oauthErr(http.StatusConflict, "github_account_in_use", "this GitHub account is already linked to another user")
+			e.Details = map[string]interface{}{"attempted_login": prof.Login}
+			return e
+		}
 		if err != nil {
 			return err
 		}
