@@ -308,6 +308,7 @@ func (s *Server) handleGitHubOAuthCallback(w http.ResponseWriter, r *http.Reques
 // githubOAuthStatusResponse is the GET /status body (no token fields).
 type githubOAuthStatusResponse struct {
 	Configured            bool       `json:"configured"`
+	ExperimentDisabled    bool       `json:"experiment_disabled,omitempty"`
 	Status                string     `json:"status"`
 	Connected             bool       `json:"connected"`
 	GitHubLogin           string     `json:"github_login,omitempty"`
@@ -332,13 +333,14 @@ func (s *Server) handleGitHubOAuthStatus(w http.ResponseWriter, r *http.Request)
 	// either way and only report configured=false.
 	_, herr := s.githubOAuthReady()
 	configured := herr == nil
+	experimentDisabled := configured && !s.experimentEnabled(experiments.GitHubUserOAuth)
 	if s.githubOAuthStore() == nil {
-		writeJSON(w, http.StatusOK, githubOAuthStatusResponse{Configured: configured, Status: store.GitHubOAuthStatusUnconnected})
+		writeJSON(w, http.StatusOK, githubOAuthStatusResponse{Configured: configured, ExperimentDisabled: experimentDisabled, Status: store.GitHubOAuthStatusUnconnected})
 		return
 	}
 	row, err := s.githubOAuthStore().GetUserGitHubOAuth(r.Context(), user.ID())
 	if errors.Is(err, store.ErrNotFound) {
-		writeJSON(w, http.StatusOK, githubOAuthStatusResponse{Configured: configured, Status: store.GitHubOAuthStatusUnconnected})
+		writeJSON(w, http.StatusOK, githubOAuthStatusResponse{Configured: configured, ExperimentDisabled: experimentDisabled, Status: store.GitHubOAuthStatusUnconnected})
 		return
 	}
 	if err != nil {
@@ -346,7 +348,7 @@ func (s *Server) handleGitHubOAuthStatus(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, ErrCodeInternalError, "failed to read GitHub connection", nil)
 		return
 	}
-	resp := githubOAuthStatusResponse{Configured: configured, Status: row.Status, Connected: row.Status == store.GitHubOAuthStatusConnected,
+	resp := githubOAuthStatusResponse{Configured: configured, ExperimentDisabled: experimentDisabled, Status: row.Status, Connected: row.Status == store.GitHubOAuthStatusConnected,
 		Generation: row.Generation, StatusReason: row.StatusReason}
 	if resp.Connected || row.Status == store.GitHubOAuthStatusReauthRequired {
 		resp.GitHubLogin, resp.GitHubUserID, resp.DisplayName, resp.NoreplyEmail = row.GitHubLogin, row.GitHubUserID, row.DisplayName, row.NoreplyEmail

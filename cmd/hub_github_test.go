@@ -67,6 +67,20 @@ func TestHubGitHubConnect_NotConfigured(t *testing.T) {
 	require.Error(t, runHubGitHubConnect(context.Background(), svc, "https://hub.example", &out, &errw, time.Second, false))
 }
 
+func TestHubGitHubConnect_ExperimentDisabledFailsFast(t *testing.T) {
+	fastGitHubPoll(t)
+	opened := false
+	hubGitHubOpenBrowser = func(string) error { opened = true; return nil }
+	svc := &fakeGitHubOAuthSvc{statuses: []*hubclient.GitHubOAuthStatus{{Configured: true, ExperimentDisabled: true, Status: "unconnected"}}}
+	var out, errw bytes.Buffer
+	err := runHubGitHubConnect(context.Background(), svc, "https://hub.example", &out, &errw, time.Second, true)
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "hub.github_user_oauth")
+	assert.False(t, opened)
+	assert.Equal(t, 1, svc.calls, "no polling after the initial status call")
+	assert.NotContains(t, out.String(), "authorize")
+}
+
 func TestHubGitHubStatus_Unconnected(t *testing.T) {
 	svc := &fakeGitHubOAuthSvc{statuses: []*hubclient.GitHubOAuthStatus{{Configured: true, Status: "reauth_required", GitHubLogin: "octo"}}}
 	var out bytes.Buffer
