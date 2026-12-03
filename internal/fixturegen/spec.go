@@ -1899,5 +1899,19 @@ func Spec() []TableFixture {
 				"updated_at": baseTime,
 			},
 		}},
+		{Table: "user_github_oauth", Rows: []row{{
+			"user_id": userID,
+			"id":      "c8000000-0000-0000-0000-000000000001",
+			"status":  "connected", "status_reason": nil,
+			"generation": int64(1), "github_user_id": int64(424242),
+			"github_login": "octocat-fixture", "display_name": "Octocat Fixture",
+			"noreply_email":    "424242+octocat-fixture@users.noreply.github.com",
+			"access_token_enc": "enc:v1:fixture-access", "refresh_token_enc": "enc:v1:fixture-refresh",
+			"access_token_expires_at":  baseTime.Add(8 * time.Hour),
+			"refresh_token_expires_at": baseTime.Add(180 * 24 * time.Hour),
+			"connected_at":             baseTime, "last_refreshed_at": baseTime,
+			"refresh_attempt_started_at": nil, "status_changed_at": baseTime,
+			"created_at": baseTime, "updated_at": baseTime,
+		}}},
 	}
 }
