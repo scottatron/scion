@@ -33,7 +33,7 @@ import (
 // expectedTableCount is the number of domain tables in the hub schema
 // (excluding the schema_migrations bookkeeping table). The fixture must cover
 // every one of them.
-const expectedTableCount = 131
+const expectedTableCount = 132
 
 // TestFixtureCoverage is the CI coverage gate: it generates the fixture and
 // fails if any domain table has zero rows.
@@ -124,6 +124,11 @@ func TestFixtureLoadable(t *testing.T) {
 	// The command_requests and command_runs rows must be readable through the
 	// real store adapter (field.UUID id/request_id/exec_agent_id/exec_project_id).
 	cmdStore := entadapter.NewCompositeStore(client)
+	githubOAuth, err := cmdStore.GetUserGitHubOAuth(ctx, userID)
+	require.NoError(t, err, "user_github_oauth fixture row must be readable via UserGitHubOAuthStore")
+	assert.Equal(t, store.GitHubOAuthStatusConnected, githubOAuth.Status)
+	assert.Equal(t, int64(1), githubOAuth.Generation)
+	assert.Equal(t, "octocat-fixture", githubOAuth.GitHubLogin)
 	cmdReq, err := cmdStore.GetCommandRequest(ctx, "c1000000-0000-0000-0000-000000000001")
 	require.NoError(t, err, "command_requests fixture row must be readable via CommandRequestStore")
 	assert.Equal(t, "check-status", cmdReq.Key)

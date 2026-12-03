@@ -123,6 +123,7 @@ func TestAdvisoryLockKeys_NonOverlapping(t *testing.T) {
 		LockDecisionRetention,
 		LockUsageRetention,
 		LockUsageGroupSeedReconcile,
+		LockGitHubOAuthRevokeRetry,
 	}
 
 	seen := make(map[AdvisoryLockKey]bool, len(singletonKeys)+2)
@@ -145,6 +146,7 @@ func TestAdvisoryLockKeys_NonOverlapping(t *testing.T) {
 		LockTriggerOfflineQueue,
 		LockCommandRequestQuota,
 		LockUsageGroupEpisode,
+		LockGitHubUserOAuth,
 		testLockClassID,
 	}
 	for _, k := range classIDs {
@@ -257,6 +259,8 @@ func TestAdvisoryLockKeys_AllUnique(t *testing.T) {
 		{"LockUploadQuota", LockUploadQuota},
 		{"LockUploadSessionSweep", LockUploadSessionSweep},
 		{"LockUsageGroupEpisode", LockUsageGroupEpisode},
+		{"LockGitHubOAuthRevokeRetry", LockGitHubOAuthRevokeRetry},
+		{"LockGitHubUserOAuth", LockGitHubUserOAuth},
 	}
 
 	// --- Check 1: value uniqueness ---
