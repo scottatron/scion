@@ -940,6 +940,9 @@ var tiaKeyMaterialSites = map[string]string{
 	"git_ssh_key.go:generateProjectSSHKey:crypto/ed25519.GenerateKey":                               "exempt: generates a project-scoped Git SSH keypair stored in the project secret backend; signs no hub credential",
 	"trigger/signature.go:computeScionV1MAC:crypto/hmac.New":                                        "exempt: computes/verifies inbound webhook scion_v1 HMAC-SHA256 with per-endpoint secret; signs no hub credential",
 	"trigger/verifier_stripe_v1.go:computeStripeV1MAC:crypto/hmac.New":                              "exempt: computes/verifies inbound webhook stripe_v1 HMAC-SHA256 with per-endpoint secret; signs no hub credential",
+	"handlers_github_oauth.go:deriveOAuthCookieKey:crypto/hmac.New":                                 "exempt: derives browser GitHub OAuth PKCE state-cookie MAC key from user signing key; signs no bearer or session credential",
+	"handlers_github_oauth.go:signOAuthState:crypto/hmac.New":                                       "exempt: signs short-lived browser GitHub OAuth PKCE state cookie; signs no bearer or session credential",
+	"handlers_github_oauth.go:verifyOAuthState:crypto/hmac.New":                                     "exempt: verifies short-lived browser GitHub OAuth PKCE state cookie; signs no bearer or session credential",
 }
 
 // Every signing-key source in pkg/hub (all subpackages) is classified:
