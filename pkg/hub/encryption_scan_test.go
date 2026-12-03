@@ -640,3 +640,169 @@ func TestVerifyEncryption_StreamsOrderAndStopsOnSinkError(t *testing.T) {
 	require.ErrorIs(t, err, sinkErr)
 	assert.Equal(t, 2, calls, "scan must stop as soon as onFailure returns an error")
 }
+
+// oauthScanStore adds sealed user_github_oauth token rows to the payload
+// scan. It serves rows (sorted by ID) after the cursor, up to limit, and
+// records the limit of every page; everything else is the embedded store.
+type oauthScanStore struct {
+	store.Store
+	rows   []store.SecretPayload
+	limits []int
+}
+
+func (s *oauthScanStore) ScanUserGitHubOAuthPayloads(_ context.Context, after string, limit int) ([]store.SecretPayload, error) {
+	s.limits = append(s.limits, limit)
+	var out []store.SecretPayload
+	for _, p := range s.rows {
+		if p.ID > after && len(out) < limit {
+			out = append(out, p)
+		}
+	}
+	return out, nil
+}
+
+func (s *oauthScanStore) ReplaceUserGitHubOAuthCiphertext(context.Context, string, string, string, string) (bool, error) {
+	return false, errors.New("oauthScanStore: replace is not used by the scan tests")
+}
+
+// oauthTokenPayload is one sealed token column as the adapter yields it.
+func oauthTokenPayload(userID, kind, sealed string) store.SecretPayload {
+	return store.SecretPayload{ID: userID + "#" + kind, Key: kind + "_token", Scope: store.ScopeUserGitHubOAuth,
+		ScopeID: userID, Version: 1, EncryptedValue: sealed}
+}
+
+// tamperedV2 is a v2 envelope under k1 whose tag no longer authenticates.
+func tamperedV2(t *testing.T, c *secret.ValueCipher) string {
+	t.Helper()
+	sealed, err := c.Encrypt("scan-synthetic-tampered")
+	require.NoError(t, err)
+	raw, err := base64.StdEncoding.DecodeString(strings.SplitN(sealed, ":", 4)[3])
+	require.NoError(t, err)
+	raw[len(raw)-1] ^= 0x01
+	return secretenvelope.FormatV2Value("k1", raw)
+}
+
+const (
+	oauthTestUser  = "00000000-0000-4000-8000-000000000001"
+	oauthTestOther = "00000000-0000-4000-8000-000000000002"
+)
+
+// The OAuth access and refresh columns reach the audit by authenticating
+// key, and VerifyEncryption fails the refresh token sealed under a held
+// key that the policy does not allow.
+func TestOAuthTokens_AuditAndVerifyCountByKID(t *testing.T) {
+	c := scanRing(t)
+	base := encStore(t)
+	ksSeedPolicy(t, base, "k1")
+	sealedK1, err := c.Encrypt("scan-synthetic-oauth-access")
+	require.NoError(t, err)
+	sealedK2 := sealV2With(t, "k2", "k2", "k2", "scan-synthetic-oauth-refresh")
+	st := &oauthScanStore{Store: base, rows: []store.SecretPayload{
+		oauthTokenPayload(oauthTestUser, "access", sealedK1),
+		oauthTokenPayload(oauthTestUser, "refresh", sealedK2),
+	}}
+
+	a, err := runEncryptionAudit(context.Background(), st, c)
+	require.NoError(t, err)
+	assert.Equal(t, 2, a.Scanned)
+	assert.Equal(t, 2, a.Readable)
+	assert.Equal(t, map[string]int{"v2": 2}, a.ByFormat)
+	assert.Equal(t, map[string]int{"k1": 1, "k2": 1}, a.ByKID)
+	assert.Empty(t, a.Unreadable)
+
+	var failures []VerifyFailure
+	r, err := VerifyEncryption(context.Background(), st, c, func(f VerifyFailure) error {
+		failures = append(failures, f)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.False(t, r.OK)
+	assert.Equal(t, 2, r.Scanned)
+	assert.Equal(t, 1, r.Passed)
+	assert.Equal(t, 1, r.Failed)
+	assert.Equal(t, map[string]int{verifyReasonKIDNotAllowed: 1}, r.FailedByReason)
+	require.Len(t, failures, 1)
+	assert.Equal(t, oauthTestUser+"#refresh", failures[0].ID)
+	assert.Equal(t, store.ScopeUserGitHubOAuth, failures[0].Scope)
+	assert.Equal(t, oauthTestUser, failures[0].ScopeID)
+	assert.Equal(t, verifyReasonKIDNotAllowed, failures[0].Reason)
+}
+
+// Unreadable OAuth ciphertext in either column is a decrypt failure in the
+// audit and fails VerifyEncryption, identified by its token row.
+func TestOAuthTokens_UnreadableCiphertextFails(t *testing.T) {
+	c := scanRing(t)
+	base := encStore(t)
+	ksSeedPolicy(t, base, "k1")
+	st := &oauthScanStore{Store: base, rows: []store.SecretPayload{
+		oauthTokenPayload(oauthTestUser, "access", sealV2With(t, "k2", "k1", "k1", "scan-synthetic-oauth-lie")),
+		oauthTokenPayload(oauthTestUser, "refresh", tamperedV2(t, c)),
+	}}
+
+	a, err := runEncryptionAudit(context.Background(), st, c)
+	require.NoError(t, err)
+	assert.Equal(t, 2, a.Scanned)
+	assert.Zero(t, a.Readable)
+	require.Len(t, a.Unreadable, 2)
+	assert.Equal(t, oauthTestUser+"#access", a.Unreadable[0].ID)
+	assert.Equal(t, oauthTestUser+"#refresh", a.Unreadable[1].ID)
+	for _, u := range a.Unreadable {
+		assert.Equal(t, secret.FailureDecrypt, u.Kind, u.ID)
+	}
+
+	var failures []VerifyFailure
+	r, err := VerifyEncryption(context.Background(), st, c, func(f VerifyFailure) error {
+		failures = append(failures, f)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.False(t, r.OK)
+	assert.Equal(t, 2, r.Failed)
+	assert.Equal(t, map[string]int{secret.FailureDecrypt: 2}, r.FailedByReason)
+	require.Len(t, failures, 2)
+	assert.Equal(t, oauthTestUser+"#access", failures[0].ID)
+	assert.Equal(t, oauthTestUser+"#refresh", failures[1].ID)
+}
+
+// More than one page of OAuth token rows is visited in ID order, every
+// page request uses store.MaxSecretPayloadScan, and VerifyEncryption
+// covers the same rows.
+func TestOAuthTokens_PagesVisitEveryRowInOrder(t *testing.T) {
+	c := scanRing(t)
+	base := encStore(t)
+	ksSeedPolicy(t, base, "k1")
+	sealed, err := c.Encrypt("scan-synthetic-oauth-paged")
+	require.NoError(t, err)
+	users := store.MaxSecretPayloadScan + 1
+	var rows []store.SecretPayload
+	var wantIDs []string
+	for i := range users {
+		uid := fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1)
+		for _, kind := range []string{"access", "refresh"} {
+			p := oauthTokenPayload(uid, kind, sealed)
+			rows = append(rows, p)
+			wantIDs = append(wantIDs, p.ID)
+		}
+	}
+	st := &oauthScanStore{Store: base, rows: rows}
+
+	var gotIDs []string
+	n, err := scanSecretPayloads(context.Background(), st, c, func(r ScanRow) error {
+		gotIDs = append(gotIDs, r.ID)
+		assert.True(t, r.Class.Readable(), r.ID)
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, len(rows), n)
+	assert.Equal(t, wantIDs, gotIDs, "every OAuth row is visited once, in ID order")
+	assert.Equal(t, 4, len(st.limits), "pages of 500, 500 and 2 rows, then the empty page that ends the scan")
+	for _, l := range st.limits {
+		assert.Equal(t, store.MaxSecretPayloadScan, l)
+	}
+
+	r, err := VerifyEncryption(context.Background(), st, c, nil)
+	require.NoError(t, err)
+	assert.True(t, r.OK)
+	assert.Equal(t, len(rows), r.Scanned)
+	assert.Equal(t, len(rows), r.Passed)
+}
