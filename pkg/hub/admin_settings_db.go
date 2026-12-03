@@ -468,6 +468,10 @@ func applySnapshotToResponse(resp *ServerConfigResponse, snap Layer1Snapshot) {
 	resp.Server.GitHubApp.AppSlug = snap.GitHubAppSlug
 	resp.Server.GitHubApp.CommandMentionAliases = slices.Clone(snap.GitHubCommandMentionAliases)
 	resp.Server.GitHubApp.ExtraReposPolicy = snap.GitHubExtraReposPolicy
+	resp.Server.GitHubApp.OAuthClientID = snap.GitHubOAuthClientID
+	resp.Server.GitHubApp.OAuthClientSecretPath = snap.GitHubOAuthClientSecretPath
+	resp.Server.GitHubApp.OAuthRedirectURL = snap.GitHubOAuthRedirectURL
+	resp.Server.GitHubApp.OAuthAPIBaseURL = snap.GitHubOAuthAPIBaseURL
 
 	// Jira Cloud
 	if snap.JiraSiteURL != "" || snap.JiraCloudID != "" || snap.JiraWebhooksEnabled || snap.JiraMCPEnabled || snap.JiraMCPURL != "" || snap.JiraAPIBaseURL != "" || snap.JiraAuthURL != "" {
@@ -3415,6 +3419,10 @@ func buildSingleSectionDoc(req *ServerConfigUpdateRequest, secName string, fp *f
 				d.CommandMentionAliases = slices.Clone(ga.CommandMentionAliases)
 			}
 			d.ExtraReposPolicy = ga.ExtraReposPolicy
+			d.OAuthClientID = ga.OAuthClientID
+			d.OAuthClientSecretPath = ga.OAuthClientSecretPath
+			d.OAuthRedirectURL = ga.OAuthRedirectURL
+			d.OAuthAPIBaseURL = ga.OAuthAPIBaseURL
 		}
 		doc = d
 
