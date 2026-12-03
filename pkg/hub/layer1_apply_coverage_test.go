@@ -352,14 +352,18 @@ func layer1LiveProbes(t *testing.T) map[string]layer1LiveProbe {
 			observe: func(s *Server, _ *OperationalSettings) any { return s.contentURLAllowSameSiteLiveValue() }},
 
 		// github_app
-		"server.github_app":                         {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"api_base_url":"https://ghe.example.com/api/v3"}`, observe: observeGitHubApp},
-		"server.github_app.api_base_url":            {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"api_base_url":"https://ghe.example.com/api/v3"}`, observe: observeGitHubApp},
-		"server.github_app.webhooks_enabled":        {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"webhooks_enabled":true}`, observe: observeGitHubApp},
-		"server.github_app.installation_url":        {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"installation_url":"https://github.com/apps/probe/installations/new"}`, observe: observeGitHubApp},
-		"server.github_app.private_key_path":        {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"private_key_path":"/etc/probe.pem"}`, observe: observeGitHubApp},
-		"server.github_app.app_slug":                {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"app_slug":"scion-probe"}`, observe: observeGitHubApp},
-		"server.github_app.command_mention_aliases": {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"command_mention_aliases":["scion","scion-probe"]}`, observe: observeGitHubApp},
-		"server.github_app.extra_repos_policy":      {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"extra_repos_policy":"hub_admin"}`, observe: observeGitHubApp},
+		"server.github_app":                          {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"api_base_url":"https://ghe.example.com/api/v3"}`, observe: observeGitHubApp},
+		"server.github_app.api_base_url":             {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"api_base_url":"https://ghe.example.com/api/v3"}`, observe: observeGitHubApp},
+		"server.github_app.webhooks_enabled":         {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"webhooks_enabled":true}`, observe: observeGitHubApp},
+		"server.github_app.installation_url":         {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"installation_url":"https://github.com/apps/probe/installations/new"}`, observe: observeGitHubApp},
+		"server.github_app.private_key_path":         {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"private_key_path":"/etc/probe.pem"}`, observe: observeGitHubApp},
+		"server.github_app.app_slug":                 {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"app_slug":"scion-probe"}`, observe: observeGitHubApp},
+		"server.github_app.command_mention_aliases":  {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"command_mention_aliases":["scion","scion-probe"]}`, observe: observeGitHubApp},
+		"server.github_app.extra_repos_policy":       {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"extra_repos_policy":"hub_admin"}`, observe: observeGitHubApp},
+		"server.github_app.oauth_client_id":          {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"oauth_client_id":"Iv1.probe"}`, observe: observeGitHubApp},
+		"server.github_app.oauth_client_secret_path": {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"oauth_client_secret_path":"/etc/oauth-probe.secret"}`, observe: observeGitHubApp},
+		"server.github_app.oauth_redirect_url":       {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"oauth_redirect_url":"https://hub.example.com/api/v1/github-oauth/callback"}`, observe: observeGitHubApp},
+		"server.github_app.oauth_api_base_url":       {section: "github_app", base: ghBase + `}`, doc: ghBase + `,"oauth_api_base_url":"https://ghe.example.com/api/v3"}`, observe: observeGitHubApp},
 
 		// jira
 		"server.jira":                  {section: "jira", doc: `{"site_url":"https://probe.atlassian.net"}`, observe: observeLocked(func(s *Server) any { return s.config.JiraConfig })},
