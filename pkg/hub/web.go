@@ -1444,7 +1444,7 @@ func (ws *WebServer) sessionToBearerMiddleware(next http.Handler) http.Handler {
 		if accessToken == "" {
 			// Browser-navigated request to a proxy route with no session:
 			// redirect to login instead of letting the Hub return a raw JSON 401.
-			if isBrowserRequest(r) && isProxyRoute(r.URL.Path) {
+			if isBrowserRequest(r) && (isProxyRoute(r.URL.Path) || isBrowserLoginBootstrapRoute(r)) {
 				if !ws.keepsNoAnonymousSession(r) {
 					_ = ws.saveReturnTo(w, r, session, localRedirectPath(r.URL.RequestURI()))
 					http.Redirect(w, r, "/auth/login", http.StatusFound)
@@ -1535,6 +1535,19 @@ func (ws *WebServer) sessionToBearerMiddleware(next http.Handler) http.Handler {
 		clearSession := func() {
 			for key := range session.Values {
 				delete(session.Values, key)
+			}
+			if isBrowserRequest(r) && isBrowserLoginBootstrapRoute(r) {
+				// Keep the (now empty) session alive so the returnTo survives
+				// the login round trip.
+				if !ws.keepsNoAnonymousSession(r) {
+					_ = ws.saveReturnTo(w, r, session, localRedirectPath(r.URL.RequestURI()))
+					http.Redirect(w, r, "/auth/login", http.StatusFound)
+					return
+				}
+				session.Options.MaxAge = -1
+				_ = session.Save(r, w)
+				http.Redirect(w, r, ws.noSessionLoginLocation(r.URL.RequestURI()), http.StatusFound)
+				return
 			}
 			session.Options.MaxAge = -1
 			if err := session.Save(r, w); err != nil {
@@ -3523,6 +3536,12 @@ func isRootLevelStaticFile(path string) bool {
 func isBrowserRequest(r *http.Request) bool {
 	accept := r.Header.Get("Accept")
 	return strings.Contains(accept, "text/html")
+}
+
+// isBrowserLoginBootstrapRoute reports API routes that a browser navigates
+// to directly to start a login-dependent flow (GitHub OAuth authorize).
+func isBrowserLoginBootstrapRoute(r *http.Request) bool {
+	return r.Method == http.MethodGet && r.URL.Path == "/api/v1/github-oauth/authorize"
 }
 
 // isProxyRoute returns true for agent port proxy routes that may be
