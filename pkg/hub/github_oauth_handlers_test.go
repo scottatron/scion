@@ -343,7 +343,8 @@ func TestGitHubOAuth_AccountMismatch(t *testing.T) {
 	rec := e.connect(e.user)
 	assert.Equal(t, http.StatusConflict, rec.Code)
 	assert.Equal(t, "github_account_mismatch", oauthErrCode(t, rec))
-	assert.Equal(t, 1, e.gh.revokes("grant"), "new grant revoked")
+	assert.Equal(t, 1, e.gh.revokes("token"), "only the new token is revoked")
+	assert.Zero(t, e.gh.revokes("grant"), "the app grant is account-wide, so it must not be revoked")
 	after := e.row()
 	assert.Equal(t, before.Generation, after.Generation)
 	assert.Equal(t, before.AccessTokenEnc, after.AccessTokenEnc)
@@ -820,6 +821,40 @@ func TestGitHubOAuth_AccountInUseByAnotherUser(t *testing.T) {
 	// Once the first user disconnects, the account is free again.
 	require.Equal(t, http.StatusNoContent, e.do(e.user, http.MethodDelete, "/api/v1/github-oauth", "", nil).Code)
 	assert.Equal(t, http.StatusFound, e.connect(other).Code)
+}
+
+func TestGitHubOAuth_AccountMismatchDoesNotRevokeOtherUsersGrant(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	e.gh.profile = githubProfile{ID: 101, Login: "octo"}
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+
+	other := &store.User{ID: tid("oauth-user-b"), Email: "oauth-b@test.dev", DisplayName: "B", Role: store.UserRoleMember}
+	createTestUserWithRole(t, e.st, other.ID, other.Email, store.UserRoleMember, store.SystemRoleHubMember)
+	e.gh.profile = githubProfile{ID: 202, Login: "bob"}
+	require.Equal(t, http.StatusFound, e.connect(other).Code)
+	otherBefore, err := e.srv.githubOAuthStore().GetUserGitHubOAuth(context.Background(), other.ID)
+	require.NoError(t, err)
+	otherAccess, err := e.srv.cipher.Decrypt(otherBefore.AccessTokenEnc)
+	require.NoError(t, err)
+
+	// User A's callback now resolves to account 202, which User B is connected with.
+	grantsBefore, tokensBefore := e.gh.revokes("grant"), e.gh.revokes("token")
+	rec := e.connect(e.user)
+	assert.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Equal(t, "github_account_mismatch", oauthErrCode(t, rec))
+	assert.Equal(t, grantsBefore, e.gh.revokes("grant"), "a grant revoke would disconnect User B")
+	assert.Equal(t, tokensBefore+1, e.gh.revokes("token"), "only the new token is revoked")
+
+	e.gh.mu.Lock()
+	revoked := append([]string(nil), e.gh.revoked...)
+	e.gh.mu.Unlock()
+	assert.NotContains(t, revoked, "token:"+otherAccess, "User B's token must not be revoked")
+
+	otherAfter, err := e.srv.githubOAuthStore().GetUserGitHubOAuth(context.Background(), other.ID)
+	require.NoError(t, err)
+	assert.Equal(t, store.GitHubOAuthStatusConnected, otherAfter.Status)
+	assert.EqualValues(t, 202, otherAfter.GitHubUserID)
+	assert.Equal(t, otherBefore.AccessTokenEnc, otherAfter.AccessTokenEnc)
 }
 
 func TestGitHubOAuth_RotateCommitFailureForcesReauthAndRevokesNewToken(t *testing.T) {
