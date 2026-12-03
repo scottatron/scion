@@ -369,7 +369,6 @@ func (s *Server) countLiveUserModeAgents(ctx context.Context, userID string) (in
 func (s *Server) connectGitHubOAuth(ctx context.Context, cfg githubOAuthSettings, userID, code, verifier string) *githubOAuthHTTPError {
 	st := s.githubOAuthStore()
 	var g *oauthGrant
-	revokeKind := "token"
 	var oldAccess string
 	err := s.githubOAuthLocker().withLock(ctx, userID, func(ctx context.Context) error {
 		row, err := st.EnsureUserGitHubOAuth(ctx, userID)
@@ -411,7 +410,8 @@ func (s *Server) connectGitHubOAuth(ctx context.Context, cfg githubOAuthSettings
 				}
 			}
 			if blocker != "" {
-				revokeKind = "grant"
+				// Revoke only the freshly exchanged token (see the error path below): a grant
+				// revoke would end the GitHub account's app grant for any other Scion user on it.
 				e := oauthErr(http.StatusConflict, "github_account_mismatch", "this GitHub account differs from the account already linked")
 				e.Details = map[string]interface{}{"linked_login": row.GitHubLogin, "attempted_login": prof.Login, "blocker": blocker, "running_agents": running}
 				return e
@@ -449,7 +449,7 @@ func (s *Server) connectGitHubOAuth(ctx context.Context, cfg githubOAuthSettings
 		var he *githubOAuthHTTPError
 		oauthMetrics.inc(MetricGitHubOAuthConnect, connectResultLabel(err))
 		if g != nil {
-			s.bestEffortRevoke(ctx, cfg, revokeKind, g.Access)
+			s.bestEffortRevoke(ctx, cfg, "token", g.Access)
 		}
 		switch {
 		case errors.As(err, &he):
