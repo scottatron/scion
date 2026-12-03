@@ -225,7 +225,7 @@ func (s *Server) tokenRequest(ctx context.Context, cfg githubOAuthSettings, op s
 	if err != nil {
 		return nil, errGitHubTransient
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil || resp.StatusCode >= 500 {
 		return nil, errGitHubTransient
@@ -274,7 +274,7 @@ func (s *Server) fetchGitHubProfile(ctx context.Context, cfg githubOAuthSettings
 	if err != nil {
 		return nil, errGitHubTransient
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	var p githubProfile
 	if err != nil || resp.StatusCode != http.StatusOK || json.Unmarshal(body, &p) != nil || p.ID <= 0 || p.Login == "" {
@@ -306,7 +306,7 @@ func (s *Server) revokeAtGitHub(ctx context.Context, cfg githubOAuthSettings, ki
 	if err != nil {
 		return errGitHubTransient
 	}
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 1<<16))
 	switch {
 	case resp.StatusCode == http.StatusNoContent, resp.StatusCode == http.StatusNotFound:
@@ -666,15 +666,14 @@ func (s *Server) disconnectGitHubOAuthInner(ctx context.Context, cfg githubOAuth
 			}
 			access, row.Generation = g.Access, gen
 		}
-		switch rerr := s.revokeAtGitHub(ctx, cfg, "grant", access); {
-		case rerr == nil:
+		rerr := s.revokeAtGitHub(ctx, cfg, "grant", access)
+		if rerr == nil {
 			return confirm("revoke_confirmed")
-		default:
-			if errors.Is(rerr, errGitHubRevokeRejected) {
-				slog.Error("github oauth: grant revoke rejected by GitHub", "user_id", userID)
-			}
-			return ErrGitHubRevokePending
 		}
+		if errors.Is(rerr, errGitHubRevokeRejected) {
+			slog.Error("github oauth: grant revoke rejected by GitHub", "user_id", userID)
+		}
+		return ErrGitHubRevokePending
 	})
 }
 
