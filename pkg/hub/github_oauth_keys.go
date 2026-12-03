@@ -27,7 +27,7 @@ const DispatchAgentGitHubTokenUser = "user"
 
 // githubOAuthReservedKeyPrefix is a reserved namespace that no user, project
 // or agent secret/env may occupy (like webhook_endpoint.).
-const githubOAuthReservedKeyPrefix = "github_oauth."
+const githubOAuthReservedKeyPrefix = "github_oauth." //nolint:unused // staged for Task 5 delivery/secret block list
 
 // isBlockedGitHubUserOAuthKey reports whether key must never be delivered
 // from user/project/config storage, nor read back by an agent, when the
@@ -35,7 +35,7 @@ const githubOAuthReservedKeyPrefix = "github_oauth."
 // isBlockedInstallationGitHubEnvKey. It applies to "user" agents only:
 // installation agents keep isBlockedInstallationGitHubEnvKey unchanged so a
 // stored COPILOT_GITHUB_TOKEN keeps working for them.
-func isBlockedGitHubUserOAuthKey(key string) bool {
+func isBlockedGitHubUserOAuthKey(key string) bool { //nolint:unused // staged for Task 5 delivery/secret block list
 	if isBlockedInstallationGitHubEnvKey(key) {
 		return true
 	}
