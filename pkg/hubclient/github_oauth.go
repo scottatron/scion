@@ -48,6 +48,7 @@ type githubOAuthService struct {
 // GitHubOAuthStatus is the GET /api/v1/github-oauth/status response.
 type GitHubOAuthStatus struct {
 	Configured            bool       `json:"configured"`
+	ExperimentDisabled    bool       `json:"experiment_disabled,omitempty"`
 	Status                string     `json:"status"`
 	Connected             bool       `json:"connected"`
 	GitHubLogin           string     `json:"github_login,omitempty"`

@@ -142,6 +142,9 @@ func runHubGitHubConnect(ctx context.Context, svc hubclient.GitHubOAuthService, 
 	if !st.Configured {
 		return errors.New("GitHub OAuth is not configured on this Hub")
 	}
+	if st.ExperimentDisabled {
+		return errors.New("GitHub user OAuth is disabled on this Hub; an admin must enable the hub.github_user_oauth experiment")
+	}
 	if st.Status == "revoking" {
 		return errors.New("a GitHub disconnect is still in progress; wait for it to finish and retry `scion hub github connect`")
 	}
