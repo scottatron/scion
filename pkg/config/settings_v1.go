@@ -5990,7 +5990,8 @@ func ConvertGlobalToV1ServerConfig(gc *GlobalConfig) *V1ServerConfig {
 	}
 
 	// GitHub App config
-	if gc.GitHubApp.AppID != 0 || gc.GitHubApp.AppSlug != "" || len(gc.GitHubApp.CommandMentionAliases) > 0 || gc.GitHubApp.ExtraReposPolicy != "" {
+	if gc.GitHubApp.AppID != 0 || gc.GitHubApp.AppSlug != "" || len(gc.GitHubApp.CommandMentionAliases) > 0 || gc.GitHubApp.ExtraReposPolicy != "" ||
+		gc.GitHubApp.OAuthClientID != "" || gc.GitHubApp.OAuthClientSecretPath != "" || gc.GitHubApp.OAuthRedirectURL != "" || gc.GitHubApp.OAuthAPIBaseURL != "" {
 		v1.GitHubApp = &V1GitHubAppConfig{
 			AppID:                 gc.GitHubApp.AppID,
 			PrivateKeyPath:        gc.GitHubApp.PrivateKeyPath,
