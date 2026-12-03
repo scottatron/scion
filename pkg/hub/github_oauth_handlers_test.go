@@ -570,6 +570,30 @@ func TestGitHubOAuth_AgentIdentityForbidden(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code)
 }
 
+func TestGitHubOAuth_ScopedTokensRejected(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	identity := NewScopedUserIdentity(
+		NewAuthenticatedUser(e.user.ID, e.user.Email, e.user.DisplayName, e.user.Role, "api"),
+		"project-scoped",
+		[]string{"github_oauth:read"},
+	)
+	for _, route := range []struct{ method, path string }{
+		{http.MethodGet, "/api/v1/github-oauth/authorize"},
+		{http.MethodGet, "/api/v1/github-oauth/callback"},
+		{http.MethodGet, "/api/v1/github-oauth/status"},
+		{http.MethodDelete, "/api/v1/github-oauth"},
+	} {
+		req := httptest.NewRequest(route.method, route.path, nil)
+		req = req.WithContext(contextWithIdentity(req.Context(), identity))
+		rec := httptest.NewRecorder()
+		e.srv.mux.ServeHTTP(rec, req)
+		require.Equal(t, http.StatusForbidden, rec.Code, route.path)
+		reason, credential := sessionOnlyDetailsOf(rec)
+		assert.Equal(t, "INTERACTIVE_STATE", reason, route.path)
+		assert.Equal(t, "session_required", credential, route.path)
+	}
+}
+
 func expireAccessToken(t *testing.T, e *ghOAuthEnv) {
 	t.Helper()
 	row := e.row()
