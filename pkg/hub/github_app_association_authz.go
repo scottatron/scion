@@ -874,7 +874,7 @@ func (s *Server) githubAssociationReportEntryFor(ctx context.Context, p *store.P
 		InstallationID:  *p.GitHubInstallationID,
 		ExtraReposCount: len(p.GitHubExtraRepos),
 	}
-	grant, authzErr := s.authorizeGitHubAppAssociation(ctx, p, *p.GitHubInstallationID)
+	grant, authzErr := s.authorizeGitHubAppAssociation(withNoBrokerRotation(ctx), p, *p.GitHubInstallationID)
 	if authzErr != nil {
 		e.ErrorCode = githubAssociationErrorCode(authzErr)
 		e.Reason = authzErr.Error()
