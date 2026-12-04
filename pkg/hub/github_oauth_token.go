@@ -85,11 +85,14 @@ func (s *Server) UserGitHubAccessToken(ctx context.Context, userID string) (stri
 		case errors.Is(rerr, errBadRefreshToken):
 			oauthMetrics.inc(MetricGitHubOAuthRefreshFailure, "bad_refresh_token")
 			return s.markReauthRequired(ctx, row, "bad_refresh_token")
-		case errors.Is(rerr, ErrGitHubRefreshFailed) && row.AccessTokenExpiresAt.After(now):
-			// Transient failure: the still-valid access token is the best answer.
+		case errors.Is(rerr, ErrGitHubRefreshFailed):
+			// Ambiguous: the exchange may have reached GitHub and consumed the
+			// refresh token with the response lost, which also revokes the old
+			// access token (no grace). Never deliver the stored ghu_; the next
+			// attempt either rotates or gets bad_refresh_token and moves the row
+			// to reauth_required.
 			oauthMetrics.inc(MetricGitHubOAuthRefreshFailure, "transient")
-			access = current
-			return nil
+			return rerr
 		default:
 			oauthMetrics.inc(MetricGitHubOAuthRefresh, "failed")
 			return rerr

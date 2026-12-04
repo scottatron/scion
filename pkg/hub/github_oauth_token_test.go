@@ -26,7 +26,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/GoogleCloudPlatform/scion/pkg/githubapp"
+	"github.com/GoogleCloudPlatform/scion/pkg/hub/githubapp"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret/ciphertest"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -128,16 +128,26 @@ func TestUserGitHubAccessToken_CommitFailureNeverDeliversToken(t *testing.T) {
 	assert.Equal(t, store.GitHubOAuthStatusReauthRequired, e.row().Status)
 }
 
-func TestUserGitHubAccessToken_TransientFailureKeepsValidToken(t *testing.T) {
+// A lost refresh response may have consumed ghr_1 and revoked ghu_1, so the
+// stored ghu_ is never delivered; the retry then lands in reauth_required.
+func TestUserGitHubAccessToken_AmbiguousRefreshFailureNeverDeliversStoredToken(t *testing.T) {
 	e := newGHOAuthEnv(t)
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
 	setAccessExpiry(t, e, time.Now().Add(time.Hour))
 	e.gh.tokenCode = http.StatusBadGateway
 
 	tok, err := e.srv.UserGitHubAccessToken(context.Background(), e.user.ID)
-	require.NoError(t, err)
-	assert.Equal(t, "ghu_1", tok)
+	require.ErrorIs(t, err, ErrGitHubRefreshFailed)
+	assert.Empty(t, tok)
 	assert.Equal(t, store.GitHubOAuthStatusConnected, e.row().Status)
+
+	e.gh.mu.Lock()
+	e.gh.tokenCode = 0
+	e.gh.refreshErr = "bad_refresh_token"
+	e.gh.mu.Unlock()
+	_, err = e.srv.UserGitHubAccessToken(context.Background(), e.user.ID)
+	require.ErrorIs(t, err, ErrGitHubReauthRequired)
+	assert.Equal(t, store.GitHubOAuthStatusReauthRequired, e.row().Status)
 }
 
 // seedConnectedGHU stores a connected grant for userID holding access token ghu.
@@ -182,17 +192,18 @@ func TestGitHubAssociation_CreatorGHUFallbackProof(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
+			carolID := tid("carol")
 			srv, st := testServer(t)
 			ctx := context.Background()
 			gh := newFakeGitHubForAssoc(t)
 			configureFakeGitHubApp(t, srv, gh)
 			createAssocInstallation(t, st, 5601, "acme", "acme/widgets")
-			seedConnectedGHU(t, srv, st, "carol", "ghu_carol")
+			seedConnectedGHU(t, srv, st, carolID, "ghu_carol")
 			if tc.access != nil {
 				gh.grant("ghu_carol", "acme/widgets", *tc.access)
 			}
 
-			p := createAssocProject(t, st, "assoc-ghu-"+tc.name, gh.remote("acme", "widgets"), "carol", ptrInt64(5601))
+			p := createAssocProject(t, st, "assoc-ghu-"+tc.name, gh.remote("acme", "widgets"), carolID, ptrInt64(5601))
 			token, _, err := srv.MintGitHubAppTokenForProject(ctx, p)
 			if !tc.wantRepo {
 				require.Error(t, err)
@@ -213,20 +224,21 @@ func TestGitHubAssociation_CreatorGHUFallbackProof(t *testing.T) {
 }
 
 func TestGitHubAssociation_CreatorNotConnectedNoGHUProof(t *testing.T) {
+	daveID := tid("dave")
 	srv, st := testServer(t)
 	gh := newFakeGitHubForAssoc(t)
 	configureFakeGitHubApp(t, srv, gh)
 	createAssocInstallation(t, st, 5602, "acme", "acme/widgets")
-	seedConnectedGHU(t, srv, st, "dave", "ghu_dave")
+	seedConnectedGHU(t, srv, st, daveID, "ghu_dave")
 	gh.grant("ghu_dave", "acme/widgets", githubapp.RepoAccess{Push: true, Pull: true})
-	row, err := srv.githubOAuthStore().GetUserGitHubOAuth(context.Background(), "dave")
+	row, err := srv.githubOAuthStore().GetUserGitHubOAuth(context.Background(), daveID)
 	require.NoError(t, err)
-	ok, err := srv.githubOAuthStore().UpdateUserGitHubOAuth(context.Background(), "dave", store.UserGitHubOAuthCond{Generation: row.Generation},
+	ok, err := srv.githubOAuthStore().UpdateUserGitHubOAuth(context.Background(), daveID, store.UserGitHubOAuthCond{Generation: row.Generation},
 		store.UserGitHubOAuthPatch{Status: store.GitHubOAuthStatusReauthRequired, WipeTokens: true, BumpGeneration: true})
 	require.NoError(t, err)
 	require.True(t, ok)
 
-	p := createAssocProject(t, st, "assoc-ghu-reauth", gh.remote("acme", "widgets"), "dave", ptrInt64(5602))
+	p := createAssocProject(t, st, "assoc-ghu-reauth", gh.remote("acme", "widgets"), daveID, ptrInt64(5602))
 	token, _, err := srv.MintGitHubAppTokenForProject(context.Background(), p)
 	require.Error(t, err)
 	assert.Empty(t, token)
