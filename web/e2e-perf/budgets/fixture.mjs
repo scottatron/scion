@@ -292,7 +292,6 @@ export function buildFixture() {
       status: 200,
       body: {
         configured: false,
-        experiment_disabled: true,
         status: 'unconnected',
         connected: false,
         generation: 0,
