@@ -248,8 +248,8 @@ func (s *Server) buildProjectGitHubExtraReposInfo(ctx context.Context, project *
 	)
 	if inst != nil && len(project.GitHubExtraRepos) > 0 {
 		if bound, bindErr := s.githubAdminBindingValid(ctx, project, inst.InstallationID); bindErr == nil && !bound {
-			if project.CreatedBy != "" && s.secretBackend != nil {
-				if tok, hasToken, tokErr := s.lookupCreatorGitHubToken(ctx, project); tokErr == nil && hasToken {
+			if project.CreatedBy != "" {
+				if tok, hasToken, tokErr := s.peekCreatorGitHubToken(ctx, project); tokErr == nil && hasToken && tok != "" {
 					checkCachedCreatorAccess = true
 					creatorToken = tok
 					apiBase = s.githubAppAPIBase()

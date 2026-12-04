@@ -58,8 +58,11 @@ import (
 //     b. the project creator's OWN GitHub token (user-scope GITHUB_TOKEN
 //     secret) is accepted by GitHub for the repository: GET /repos with
 //     that token reports at least pull. Write-capable token permissions
-//     need push; a pull-only proof yields a read-only token. The App's
-//     own installation token is never used as proof.
+//     need push; a pull-only proof yields a read-only token. When the
+//     creator has no stored GITHUB_TOKEN, their brokered GitHub App user
+//     (ghu_) token is used the same way, so self-service association needs
+//     no creator PAT. The App's own installation token is never used as
+//     proof.
 //
 // Any inconclusive step (a store or secret lookup error, a GitHub error,
 // timeout or rate limit) refuses: no association and no token.
@@ -294,17 +297,94 @@ func (s *Server) githubBindingUserIsAdmin(ctx context.Context, userID string) (b
 // creator, secret backend, or non-empty stored token exists, and a non-nil
 // error only on a secret-backend failure other than store.ErrNotFound.
 func (s *Server) lookupCreatorGitHubToken(ctx context.Context, project *store.Project) (string, bool, error) {
-	if project == nil || project.CreatedBy == "" || s.secretBackend == nil {
+	return s.lookupCreatorToken(ctx, project, true)
+}
+
+// peekCreatorGitHubToken is lookupCreatorGitHubToken for read-model and
+// cache-key paths: it never rotates a brokered ghu_ or waits on the user
+// lock, so a GET cannot burn or stall a grant.
+func (s *Server) peekCreatorGitHubToken(ctx context.Context, project *store.Project) (string, bool, error) {
+	return s.lookupCreatorToken(ctx, project, false)
+}
+
+type githubNoBrokerRotationKey struct{}
+
+// withNoBrokerRotation marks ctx so every creator-token lookup beneath it is
+// a non-rotating peek: read-model authorization must stay bounded and must
+// not wait on, or trigger, a brokered ghu_ refresh.
+func withNoBrokerRotation(ctx context.Context) context.Context {
+	return context.WithValue(ctx, githubNoBrokerRotationKey{}, true)
+}
+
+func brokerRotationAllowed(ctx context.Context) bool {
+	v, _ := ctx.Value(githubNoBrokerRotationKey{}).(bool)
+	return !v
+}
+
+// normalizeGitHubAPIBase canonicalizes an API base URL for comparison; empty
+// means github.com.
+func normalizeGitHubAPIBase(base string) string {
+	base = strings.ToLower(strings.TrimRight(strings.TrimSpace(base), "/"))
+	if base == "" {
+		return "https://api.github.com"
+	}
+	return base
+}
+
+// brokeredTokenMatchesAppHost reports whether the OAuth broker's GitHub
+// instance is the one the installation API is configured for. A ghu_ is only
+// valid, and only safe to send, to the instance that issued it.
+func (s *Server) brokeredTokenMatchesAppHost() bool {
+	s.mu.RLock()
+	oauthBase := s.config.GitHubAppConfig.OAuthAPIBaseURL
+	appBase := s.config.GitHubAppConfig.APIBaseURL
+	s.mu.RUnlock()
+	return normalizeGitHubAPIBase(oauthBase) == normalizeGitHubAPIBase(appBase)
+}
+
+func (s *Server) lookupCreatorToken(ctx context.Context, project *store.Project, rotate bool) (string, bool, error) {
+	rotate = rotate && brokerRotationAllowed(ctx)
+	if project == nil || project.CreatedBy == "" {
 		return "", false, nil
 	}
-	sv, err := s.secretBackend.Get(ctx, "GITHUB_TOKEN", "user", project.CreatedBy)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if s.secretBackend != nil {
+		sv, err := s.secretBackend.Get(ctx, "GITHUB_TOKEN", "user", project.CreatedBy)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return "", false, err
+		}
+		if err == nil && sv != nil && sv.Value != "" {
+			return sv.Value, true, nil
+		}
+	}
+	if !s.brokeredTokenMatchesAppHost() {
+		return "", false, nil
+	}
+	if !rotate {
+		tok, ok := s.userGitHubAccessTokenPeek(ctx, project.CreatedBy)
+		return tok, ok, nil
+	}
+	return s.lookupCreatorBrokeredToken(ctx, project.CreatedBy)
+}
+
+// lookupCreatorBrokeredToken is the ghu_ fallback proof: with no stored
+// GITHUB_TOKEN the creator's own brokered GitHub App user token (refreshed
+// by the broker as needed) proves their repository access. A creator who is
+// not connected, needs re-authorization, or when the broker is unconfigured
+// has no proof (a definitive "no token"); any other broker error is
+// inconclusive.
+func (s *Server) lookupCreatorBrokeredToken(ctx context.Context, userID string) (string, bool, error) {
+	tok, err := s.UserGitHubAccessToken(ctx, userID)
+	switch {
+	case err == nil && tok != "":
+		return tok, true, nil
+	case err == nil,
+		errors.Is(err, ErrGitHubDisconnected),
+		errors.Is(err, ErrGitHubReauthRequired),
+		errors.Is(err, ErrGitHubOAuthNotConfigured):
+		return "", false, nil
+	default:
 		return "", false, err
 	}
-	if err != nil || sv == nil || sv.Value == "" {
-		return "", false, nil
-	}
-	return sv.Value, true, nil
 }
 
 // githubCreatorRepoAccess asks GitHub, with the project creator's own
@@ -312,7 +392,7 @@ func (s *Server) lookupCreatorGitHubToken(ctx context.Context, project *store.Pr
 // no secret backend or no stored token is a definitive refusal; a secret
 // lookup error or an inconclusive GitHub answer is a failed check.
 func (s *Server) githubCreatorRepoAccess(ctx context.Context, project *store.Project, installationID int64, owner, repo string) (githubapp.RepoAccess, error) {
-	if project.CreatedBy == "" || s.secretBackend == nil {
+	if project.CreatedBy == "" {
 		return githubapp.RepoAccess{}, githubCreatorTokenMissingErr{
 			err: fmt.Errorf("%w: no admin binding and no creator GitHub identity to verify", errGitHubAssociationUnauthorized),
 		}
@@ -325,6 +405,12 @@ func (s *Server) githubCreatorRepoAccess(ctx context.Context, project *store.Pro
 		return githubapp.RepoAccess{}, githubCreatorTokenMissingErr{
 			err: fmt.Errorf("%w: no admin binding and the project creator has no GitHub token to verify repository access", errGitHubAssociationUnauthorized),
 		}
+	}
+
+	if creatorToken == "" {
+		// A non-rotating peek found only an expired ghu_: unverified, never a
+		// GitHub check or a cached denial.
+		return githubapp.RepoAccess{}, fmt.Errorf("%w: creator GitHub access token needs refresh", errGitHubAssociationCheckFailed)
 	}
 
 	apiBase := s.githubAppAPIBase()
@@ -788,7 +874,7 @@ func (s *Server) githubAssociationReportEntryFor(ctx context.Context, p *store.P
 		InstallationID:  *p.GitHubInstallationID,
 		ExtraReposCount: len(p.GitHubExtraRepos),
 	}
-	grant, authzErr := s.authorizeGitHubAppAssociation(ctx, p, *p.GitHubInstallationID)
+	grant, authzErr := s.authorizeGitHubAppAssociation(withNoBrokerRotation(ctx), p, *p.GitHubInstallationID)
 	if authzErr != nil {
 		e.ErrorCode = githubAssociationErrorCode(authzErr)
 		e.Reason = authzErr.Error()
@@ -1152,7 +1238,7 @@ func (s *Server) evaluateGitHubAssociationCached(
 		return eval, nil
 	}
 
-	creatorToken, hasToken, err := s.lookupCreatorGitHubToken(ctx, project)
+	creatorToken, hasToken, err := s.peekCreatorGitHubToken(ctx, project)
 	if err != nil {
 		eval.Verified = false
 		eval.ErrorCode = githubAppErrAssociationUnverified
@@ -1170,7 +1256,7 @@ func (s *Server) evaluateGitHubAssociationCached(
 	}
 
 	key := githubAccessCacheKey(project.ID, instID, s.githubAppAPIBase(), owner, repo, project.CreatedBy, creatorToken)
-	if access, denied, cached := s.githubAccessCache.get(key); cached {
+	if access, denied, cached := s.githubAccessCache.get(key); creatorToken != "" && cached {
 		if denied || (!access.Push && !access.Pull) {
 			eval.Verified = true
 			eval.ErrorCode = githubAppErrAssociationUnauthorized
@@ -1190,7 +1276,7 @@ func (s *Server) evaluateGitHubAssociationCached(
 	}
 
 	// Narrow cold-cache creator-proof case for non-calling paths: local checks
-	// passed and creator holds a GITHUB_TOKEN, but access is not cached.
+	// passed and creator holds a GITHUB_TOKEN or a connected brokered ghu_ grant (the read model never rotates), but access is not cached.
 	eval.Verified = false
 	eval.CreatorAccessUncached = true
 	eval.ErrorCode = githubAppErrAssociationUnverified
@@ -1211,7 +1297,7 @@ func (s *Server) evaluateGitHubAssociationReadModel(
 ) (githubAssociationCachedEval, error) {
 	// Pre-check creator token so the singleflight / negative-cache key tracks
 	// token changes (rotating a token bypasses any stale negative-cache entry).
-	creatorToken, _, _ := s.lookupCreatorGitHubToken(ctx, project)
+	creatorToken, _, _ := s.peekCreatorGitHubToken(ctx, project)
 	owner, repo, _ := githubapp.RemoteOwnerRepo(project.GitRemote, s.githubAppWebHost())
 	if owner == "" && repo == "" {
 		owner = project.GitRemote
@@ -1238,7 +1324,7 @@ func (s *Server) evaluateGitHubAssociationReadModel(
 		}
 		cctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubReadModelCreatorCheckTimeout)
 		defer cancel()
-		grant, err := s.authorizeGitHubAppAssociation(cctx, project, instID)
+		grant, err := s.authorizeGitHubAppAssociation(withNoBrokerRotation(cctx), project, instID)
 		if errors.Is(err, errGitHubAssociationCheckFailed) {
 			s.githubReadModelInconclusive.put(key, project.ID)
 		}
@@ -1299,7 +1385,7 @@ func (s *Server) hasAuthorizedGitHubAssociationCached(ctx context.Context, proje
 		return true, nil
 	}
 	// Preserve trigger authoring's cold-cache UX guard: when local checks pass
-	// and the creator holds a GITHUB_TOKEN but access is not yet cached, accept
+	// and the creator holds a GITHUB_TOKEN or an unexpired brokered ghu_ but access is not yet cached, accept
 	// without calling GitHub; AuthorizeEventSource re-checks live at fire time.
 	if eval.CreatorAccessUncached {
 		return true, nil
