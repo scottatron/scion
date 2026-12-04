@@ -74,6 +74,17 @@ import {
   neverSuspendEnabled,
 } from '../../utils/feature-flags.js';
 import { navigateTo } from '../../client/navigation.js';
+import { detectScmProvider } from '../../shared/scm.js';
+import {
+  getCachedGitHubOAuthState,
+  githubConnectGateRequired,
+  GITHUB_OAUTH_CHANGED_EVENT,
+  refreshGitHubOAuthState,
+  startGitHubOAuthConnect,
+  takeGitHubOAuthDraft,
+  type GitHubOAuthState,
+} from '../../client/github-oauth.js';
+import { renderGitHubConnectGate, githubConnectGateStyles } from '../shared/github-connect-gate.js';
 import { showToast } from '../../utils/toast.js';
 import { showResponseWarnings, showResponseBodyWarnings } from '../../client/response-warnings.js';
 import type { AgentLimitCeilings, ScionAgentConfigForm } from '../shared/agent-config-form.js';
@@ -187,6 +198,45 @@ export class ScionPageAgentCreate extends LitElement {
     return this.projects.find((p) => p.id === this.projectId);
   }
 
+  @state()
+  private githubOAuth: GitHubOAuthState | null = getCachedGitHubOAuthState();
+
+  private onGitHubOAuthChanged = (event: Event): void => {
+    this.githubOAuth = (event as CustomEvent<GitHubOAuthState>).detail;
+  };
+
+  /** Form state kept across the GitHub connect redirect. */
+  private draftSnapshot(): Record<string, unknown> {
+    return { name: this.name, projectId: this.projectId, harness: this.harness, task: this.task };
+  }
+
+  /** The GitHub gate applies when the selected project's git remote is on github.com. */
+  private githubGateActive(): boolean {
+    return (
+      githubConnectGateRequired(this.githubOAuth) &&
+      detectScmProvider(this.selectedProject?.gitRemote)?.provider === 'github'
+    );
+  }
+
+  private async loadGitHubOAuth(): Promise<void> {
+    try {
+      this.githubOAuth = await refreshGitHubOAuthState();
+    } catch {
+      // Without a status the gate stays hidden and the Hub enforces the rule on submit.
+      this.githubOAuth = null;
+    }
+  }
+
+  /** Restores the form draft saved before the GitHub connect redirect, then clears it. */
+  private restoreGitHubDraft(): void {
+    const draft = takeGitHubOAuthDraft<Record<string, unknown>>('agent-create');
+    if (!draft) return;
+    if (typeof draft.name === 'string') this.name = draft.name;
+    if (typeof draft.projectId === 'string') this.projectId = draft.projectId;
+    if (typeof draft.harness === 'string') this.harness = draft.harness;
+    if (typeof draft.task === 'string') this.task = draft.task;
+  }
+
   /** The project matching the URL-provided projectId, used for back-navigation */
   private get sourceProject(): Project | undefined {
     if (!this.projectFromUrl) return undefined;
@@ -250,6 +300,7 @@ export class ScionPageAgentCreate extends LitElement {
   // ═══════════════════════════════════════════════════════════════════
 
   static override styles = css`
+    ${githubConnectGateStyles}
     :host {
       display: block;
     }
@@ -438,6 +489,12 @@ export class ScionPageAgentCreate extends LitElement {
     this.unsubscribeGcp = this.gcp.subscribe(() => this.requestUpdate());
 
     if (typeof window !== 'undefined') {
+      window.addEventListener(GITHUB_OAUTH_CHANGED_EVENT, this.onGitHubOAuthChanged);
+    }
+    this.restoreGitHubDraft();
+    void this.loadGitHubOAuth();
+
+    if (typeof window !== 'undefined') {
       window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
       const params = new URLSearchParams(window.location.search);
 
@@ -466,6 +523,9 @@ export class ScionPageAgentCreate extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener(GITHUB_OAUTH_CHANGED_EVENT, this.onGitHubOAuthChanged);
+    }
     this.form?.clearSecrets();
     this.unsubscribeGcp?.();
     this.unsubscribeGcp = null;
@@ -930,6 +990,10 @@ export class ScionPageAgentCreate extends LitElement {
    * Create the agent and start it, then navigate to the agent detail page.
    */
   private async handleSubmit(_e: Event): Promise<void> {
+    if (this.githubGateActive()) {
+      this.error = 'Connect GitHub to continue.';
+      return;
+    }
     if (!this.name.trim()) {
       this.error = 'Agent name is required.';
       return;
@@ -1124,6 +1188,12 @@ export class ScionPageAgentCreate extends LitElement {
 
     return html`
       <scion-breadcrumb .crumbs=${crumbs}></scion-breadcrumb>
+
+      ${this.githubGateActive()
+        ? renderGitHubConnectGate(() =>
+            startGitHubOAuthConnect('agent-create', this.draftSnapshot())
+          )
+        : nothing}
 
       <div class="page-header">
         <h1>

@@ -21,6 +21,7 @@
  */
 
 import { apiFetch, parseApiError } from './api.js';
+import { loadPage, stripBasePath } from './navigation.js';
 
 export const GITHUB_OAUTH_STATUS_PATH = '/api/v1/github-oauth/status';
 export const GITHUB_OAUTH_AUTHORIZE_PATH = '/api/v1/github-oauth/authorize';
@@ -123,6 +124,24 @@ export async function disconnectGitHubOAuth(): Promise<GitHubOAuthState | null> 
 /** True when a GitHub-backed action can run without reconnecting first. */
 export function isGitHubConnected(state: GitHubOAuthState | null | undefined): boolean {
   return state?.connected === true;
+}
+
+/**
+ * True when a create flow must show the "Connect GitHub to continue" gate.
+ * Unknown (not yet loaded) state and an unavailable Hub never gate.
+ */
+export function githubConnectGateRequired(state: GitHubOAuthState | null | undefined): boolean {
+  return !!state && state.configured && !state.experimentDisabled && !state.connected;
+}
+
+/**
+ * Starts the connect flow in the current page. The optional draft is saved to
+ * sessionStorage under draftScope and restored by the page after the redirect.
+ */
+export function startGitHubOAuthConnect(draftScope: string, draft?: unknown): void {
+  if (draft !== undefined) saveGitHubOAuthDraft(draftScope, draft);
+  const returnTo = stripBasePath(window.location.pathname) + window.location.search;
+  loadPage(githubOAuthAuthorizeUrl(returnTo));
 }
 
 /** True when the user must reauthorize GitHub before GitHub-backed actions succeed. */

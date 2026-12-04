@@ -21,6 +21,7 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
+import { fullPageUrl } from '../../client/navigation.js';
 import {
   disconnectGitHubOAuth,
   githubOAuthAuthorizeUrl,
@@ -146,12 +147,16 @@ export class ScionPageProfileGitHub extends LitElement {
         <p class="reauth">
           GitHub access expired or was revoked. Reconnect to continue using GitHub features.
         </p>
-        <a class="button" href=${githubOAuthAuthorizeUrl(PROFILE_GITHUB_PATH)}>Reconnect GitHub</a>
+        <a class="button" href=${fullPageUrl(githubOAuthAuthorizeUrl(PROFILE_GITHUB_PATH))}
+          >Reconnect GitHub</a
+        >
       `;
     }
     return html`
       <p>GitHub is not connected. Connect it to create projects and agents that use GitHub.</p>
-      <a class="button" href=${githubOAuthAuthorizeUrl(PROFILE_GITHUB_PATH)}>Connect GitHub</a>
+      <a class="button" href=${fullPageUrl(githubOAuthAuthorizeUrl(PROFILE_GITHUB_PATH))}
+        >Connect GitHub</a
+      >
     `;
   }
 

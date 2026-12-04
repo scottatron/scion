@@ -25,6 +25,7 @@ vi.mock('./api.js', () => ({
 
 import {
   GITHUB_OAUTH_STATUS_PATH,
+  githubConnectGateRequired,
   githubOAuthAuthorizeUrl,
   isGitHubConnected,
   needsGitHubReauth,
@@ -89,5 +90,22 @@ describe('github-oauth state', () => {
     saveGitHubOAuthDraft('project-create', { name: 'demo' });
     expect(takeGitHubOAuthDraft<{ name: string }>('project-create')).toEqual({ name: 'demo' });
     expect(takeGitHubOAuthDraft('project-create')).toBeNull();
+  });
+
+  it('gates create flows only when Hub OAuth is configured and the user is not connected', () => {
+    const base = {
+      configured: true,
+      experimentDisabled: false,
+      status: 'unconnected' as const,
+      connected: false,
+    };
+    expect(githubConnectGateRequired(base)).toBe(true);
+    expect(githubConnectGateRequired({ ...base, status: 'reauth_required' })).toBe(true);
+    expect(githubConnectGateRequired({ ...base, connected: true, status: 'connected' })).toBe(
+      false
+    );
+    expect(githubConnectGateRequired({ ...base, configured: false })).toBe(false);
+    expect(githubConnectGateRequired({ ...base, experimentDisabled: true })).toBe(false);
+    expect(githubConnectGateRequired(null)).toBe(false);
   });
 });
