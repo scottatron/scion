@@ -25,6 +25,7 @@ vi.mock('./api.js', () => ({
 
 import {
   GITHUB_OAUTH_STATUS_PATH,
+  getCachedGitHubOAuthState,
   githubConnectGateRequired,
   githubOAuthAuthorizeUrl,
   githubOAuthErrorMessage,
@@ -125,6 +126,24 @@ describe('github-oauth state', () => {
       'already connected to another'
     );
     expect(githubOAuthErrorMessage('made_up_code')).toBe('Could not connect GitHub. Try again.');
+  });
+
+  it('does not let a read started before a disconnect overwrite a fresh read', async () => {
+    let resolveStale: (res: Response) => void = () => undefined;
+    apiFetchMock
+      .mockImplementationOnce(() => new Promise<Response>((r) => (resolveStale = r)))
+      .mockResolvedValueOnce(
+        jsonResponse({ configured: true, status: 'unconnected', connected: false })
+      );
+
+    const stale = refreshGitHubOAuthState();
+    const fresh = refreshGitHubOAuthState({ fresh: true });
+    resolveStale(jsonResponse({ configured: true, status: 'connected', connected: true }));
+
+    await stale;
+    const state = await fresh;
+    expect(state.connected).toBe(false);
+    expect(getCachedGitHubOAuthState()?.connected).toBe(false);
   });
 
   it('flags revoking so no connect link is offered', () => {

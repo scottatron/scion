@@ -86,23 +86,33 @@ export function getCachedGitHubOAuthState(): GitHubOAuthState | null {
 }
 
 /** Fetches the caller's connection state, de-duplicating concurrent calls. */
-export async function refreshGitHubOAuthState(): Promise<GitHubOAuthState> {
-  if (inflight) return inflight;
-  inflight = (async (): Promise<GitHubOAuthState> => {
-    const res = await apiFetch(GITHUB_OAUTH_STATUS_PATH);
-    if (!res.ok) {
-      const info = await parseApiError(res, 'Could not load GitHub connection status');
-      throw new Error(info.message);
-    }
-    const state = normalize((await res.json()) as RawGitHubOAuthStatus);
-    publish(state);
-    return state;
-  })();
-  try {
-    return await inflight;
-  } finally {
-    inflight = null;
+export async function refreshGitHubOAuthState(
+  options: { fresh?: boolean } = {}
+): Promise<GitHubOAuthState> {
+  if (options.fresh && inflight) {
+    // A read started before a change can publish stale state; let it settle first.
+    await inflight.catch(() => undefined);
+  } else if (inflight) {
+    return inflight;
   }
+  const request = fetchGitHubOAuthStatus();
+  inflight = request;
+  try {
+    return await request;
+  } finally {
+    if (inflight === request) inflight = null;
+  }
+}
+
+async function fetchGitHubOAuthStatus(): Promise<GitHubOAuthState> {
+  const res = await apiFetch(GITHUB_OAUTH_STATUS_PATH);
+  if (!res.ok) {
+    const info = await parseApiError(res, 'Could not load GitHub connection status');
+    throw new Error(info.message);
+  }
+  const state = normalize((await res.json()) as RawGitHubOAuthStatus);
+  publish(state);
+  return state;
 }
 
 /** Builds the browser URL that starts the OAuth connect flow and returns to returnTo. */
@@ -117,10 +127,10 @@ export async function disconnectGitHubOAuth(): Promise<GitHubOAuthState | null> 
   if (!res.ok) {
     const info = await parseApiError(res, 'Could not disconnect GitHub');
     // A failed DELETE can still leave the grant revoking; refresh so the UI shows it.
-    await refreshGitHubOAuthState().catch(() => undefined);
+    await refreshGitHubOAuthState({ fresh: true }).catch(() => undefined);
     throw new Error(info.message);
   }
-  return refreshGitHubOAuthState();
+  return refreshGitHubOAuthState({ fresh: true });
 }
 
 /** True when a GitHub-backed action can run without reconnecting first. */

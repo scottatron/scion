@@ -390,6 +390,17 @@ export class ScionPageProjectCreate extends LitElement {
     return { mode, remote: mode === 'git' ? override || (template.gitRemote ?? '') : '' };
   }
 
+  /**
+   * Why a non-blank starting template can't be submitted yet, or null when it can.
+   * A restored draft can name a template before the template list has loaded.
+   */
+  private templateNotReadyMessage(): string | null {
+    if (this.startFrom === START_BLANK || this.selectedTemplate) return null;
+    return this.templatesLoadFailed
+      ? 'The selected template could not be loaded. Choose another starting point.'
+      : 'Loading template…';
+  }
+
   /** The GitHub gate applies to git-backed projects whose remote is on github.com. */
   private githubGateActive(): boolean {
     const { mode, remote } = this.effectiveWorkspace();
@@ -1236,6 +1247,11 @@ export class ScionPageProjectCreate extends LitElement {
   }
 
   private async handleSubmit(_e: Event): Promise<void> {
+    const templateNotReady = this.templateNotReadyMessage();
+    if (templateNotReady) {
+      this.error = templateNotReady;
+      return;
+    }
     if (this.githubGateActive()) {
       this.error = 'Connect GitHub to continue.';
       return;
@@ -2092,7 +2108,7 @@ export class ScionPageProjectCreate extends LitElement {
             <sl-button
               variant="primary"
               ?loading=${this.submitting}
-              ?disabled=${this.submitting}
+              ?disabled=${this.submitting || this.templateNotReadyMessage() !== null}
               @click=${(e: Event) => this.handleSubmit(e)}
             >
               <sl-icon slot="prefix" name="folder-plus"></sl-icon>
