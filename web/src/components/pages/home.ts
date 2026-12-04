@@ -39,7 +39,6 @@ import {
   refreshGitHubOAuthState,
   type GitHubOAuthState,
 } from '../../client/github-oauth.js';
-import { fullPageUrl } from '../../client/navigation.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
 import { AgentMemberIndex } from '../../client/agent-member-index.js';
 import { AgentSeedEpoch } from '../../client/agent-seed-epoch.js';
@@ -172,7 +171,7 @@ export class ScionPageHome extends LitElement {
             ? 'Your GitHub access expired or was revoked.'
             : 'Connect your GitHub account to create projects and agents that use GitHub.'}
         </p>
-        <a href=${fullPageUrl('/profile/github')}>Manage GitHub connection</a>
+        <a href="/profile/github">Manage GitHub connection</a>
       </div>
     `;
   }

@@ -21,7 +21,7 @@
  */
 
 import { apiFetch, parseApiError } from './api.js';
-import { loadPage, stripBasePath } from './navigation.js';
+import { fullPageUrl, loadPage, stripBasePath } from './navigation.js';
 
 export const GITHUB_OAUTH_STATUS_PATH = '/api/v1/github-oauth/status';
 export const GITHUB_OAUTH_AUTHORIZE_PATH = '/api/v1/github-oauth/authorize';
@@ -107,7 +107,7 @@ export async function refreshGitHubOAuthState(): Promise<GitHubOAuthState> {
 
 /** Builds the browser URL that starts the OAuth connect flow and returns to returnTo. */
 export function githubOAuthAuthorizeUrl(returnTo: string): string {
-  const params = new URLSearchParams({ return_to: returnTo });
+  const params = new URLSearchParams({ return_to: fullPageUrl(returnTo) });
   return `${GITHUB_OAUTH_AUTHORIZE_PATH}?${params.toString()}`;
 }
 
@@ -116,6 +116,8 @@ export async function disconnectGitHubOAuth(): Promise<GitHubOAuthState | null> 
   const res = await apiFetch(GITHUB_OAUTH_DISCONNECT_PATH, { method: 'DELETE' });
   if (!res.ok) {
     const info = await parseApiError(res, 'Could not disconnect GitHub');
+    // A failed DELETE can still leave the grant revoking; refresh so the UI shows it.
+    await refreshGitHubOAuthState().catch(() => undefined);
     throw new Error(info.message);
   }
   return refreshGitHubOAuthState();
@@ -143,8 +145,8 @@ export function githubConnectGateRequired(state: GitHubOAuthState | null | undef
  * Starts the connect flow in the current page. The optional draft is saved to
  * sessionStorage under draftScope and restored by the page after the redirect.
  */
-export function startGitHubOAuthConnect(draftScope: string, draft?: unknown): void {
-  if (draft !== undefined) saveGitHubOAuthDraft(draftScope, draft);
+export function startGitHubOAuthConnect(draftScope?: string, draft?: unknown): void {
+  if (draftScope !== undefined && draft !== undefined) saveGitHubOAuthDraft(draftScope, draft);
   const returnTo = stripBasePath(window.location.pathname) + window.location.search;
   loadPage(githubOAuthAuthorizeUrl(returnTo));
 }

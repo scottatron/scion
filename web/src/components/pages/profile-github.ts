@@ -21,20 +21,17 @@
 
 import { LitElement, html, css, nothing, type TemplateResult } from 'lit';
 import { customElement, state } from 'lit/decorators.js';
-import { fullPageUrl } from '../../client/navigation.js';
 import {
   disconnectGitHubOAuth,
-  githubOAuthAuthorizeUrl,
   GITHUB_OAUTH_CHANGED_EVENT,
   getCachedGitHubOAuthState,
   isGitHubRevoking,
   needsGitHubReauth,
   refreshGitHubOAuthState,
+  startGitHubOAuthConnect,
   takeGitHubOAuthCallbackError,
   type GitHubOAuthState,
 } from '../../client/github-oauth.js';
-
-const PROFILE_GITHUB_PATH = '/profile/github';
 
 @customElement('scion-page-profile-github')
 export class ScionPageProfileGitHub extends LitElement {
@@ -115,6 +112,8 @@ export class ScionPageProfileGitHub extends LitElement {
     }
   }
 
+  private connect = (): void => startGitHubOAuthConnect();
+
   private async disconnect(): Promise<void> {
     if (this.busy) return;
     this.busy = true;
@@ -147,23 +146,22 @@ export class ScionPageProfileGitHub extends LitElement {
       `;
     }
     if (isGitHubRevoking(oauth)) {
-      return html`<p>Disconnect in progress, try again shortly.</p>`;
+      return html`
+        <p>Disconnect in progress, try again shortly.</p>
+        <button class="secondary" @click=${(): void => void this.load()}>Refresh status</button>
+      `;
     }
     if (needsGitHubReauth(oauth)) {
       return html`
         <p class="reauth">
           GitHub access expired or was revoked. Reconnect to continue using GitHub features.
         </p>
-        <a class="button" href=${fullPageUrl(githubOAuthAuthorizeUrl(PROFILE_GITHUB_PATH))}
-          >Reconnect GitHub</a
-        >
+        <button @click=${this.connect}>Reconnect GitHub</button>
       `;
     }
     return html`
       <p>GitHub is not connected. Connect it to create projects and agents that use GitHub.</p>
-      <a class="button" href=${fullPageUrl(githubOAuthAuthorizeUrl(PROFILE_GITHUB_PATH))}
-        >Connect GitHub</a
-      >
+      <button @click=${this.connect}>Connect GitHub</button>
     `;
   }
 

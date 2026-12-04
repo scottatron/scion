@@ -56,7 +56,6 @@ import {
   testHubBannerStyles,
 } from './shared/test-hub-banner.js';
 import { renderTestIdentityChip, testIdentityChipStyles } from './shared/test-identity-chip.js';
-import { fullPageUrl } from '../client/navigation.js';
 
 type ViewAsMemberBannerModule = typeof import('./shared/view-as-member-banner.js');
 let viewAsMemberBannerModule: ViewAsMemberBannerModule | null = null;
@@ -441,7 +440,7 @@ export class ScionApp extends LitElement {
         ${this._githubReauthRequired
           ? html`<div class="github-reauth-banner" role="status">
               GitHub access needs to be reconnected.
-              <a href=${fullPageUrl('/profile/github')}>Reconnect GitHub</a>
+              <a href="/profile/github">Reconnect GitHub</a>
             </div>`
           : nothing}
         <scion-header
