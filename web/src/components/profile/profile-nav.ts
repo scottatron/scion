@@ -102,6 +102,7 @@ const PROFILE_SECTIONS: NavSection[] = [
   {
     title: 'Integrations',
     items: [
+      { path: '/profile/github', label: 'GitHub', icon: 'github' },
       { path: '/profile/telegram', label: 'Telegram', icon: 'send' },
       { path: '/profile/teams', label: 'Microsoft Teams', icon: 'chat-square' },
       { path: '/profile/slack', label: 'Slack', icon: 'hash' },

@@ -456,6 +456,7 @@ var perfBudgetWebRequests = []string{
 	"/api/v1/chat/unread-count",
 	"/api/v1/messages?unread=true",
 	"/api/v1/notifications?acknowledged=false",
+	"/api/v1/github-oauth/status",
 	"/api/v1/projects?limit=1",
 	"/api/v1/projects/{project}",
 	"/api/v1/projects/{project}/metrics-summary",

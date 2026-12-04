@@ -90,6 +90,15 @@
         "experiments:object"
       ]
     },
+    "/api/v1/github-oauth/status": {
+      "status": 200,
+      "fields": [
+        "configured:boolean",
+        "connected:boolean",
+        "generation:number",
+        "status:string"
+      ]
+    },
     "/api/v1/messages?unread=true": {
       "status": 200,
       "fields": [
