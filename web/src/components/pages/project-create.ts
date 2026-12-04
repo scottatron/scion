@@ -49,8 +49,10 @@ import {
   getCachedGitHubOAuthState,
   githubConnectGateRequired,
   GITHUB_OAUTH_CHANGED_EVENT,
+  isGitHubRevoking,
   refreshGitHubOAuthState,
   startGitHubOAuthConnect,
+  takeGitHubOAuthCallbackError,
   takeGitHubOAuthDraft,
   type GitHubOAuthState,
 } from '../../client/github-oauth.js';
@@ -435,6 +437,8 @@ export class ScionPageProjectCreate extends LitElement {
       window.addEventListener(GITHUB_OAUTH_CHANGED_EVENT, this.onGitHubOAuthChanged);
     }
     this.restoreGitHubDraft();
+    const callbackError = takeGitHubOAuthCallbackError();
+    if (callbackError) this.error = callbackError;
     void this.loadGitHubOAuth();
     void this.checkCreateCapability();
     void this.checkGitHubApp();
@@ -1449,8 +1453,9 @@ export class ScionPageProjectCreate extends LitElement {
       </div>
 
       ${this.githubGateActive()
-        ? renderGitHubConnectGate(() =>
-            startGitHubOAuthConnect('project-create', this.draftSnapshot())
+        ? renderGitHubConnectGate(
+            () => startGitHubOAuthConnect('project-create', this.draftSnapshot()),
+            isGitHubRevoking(this.githubOAuth)
           )
         : nothing}
       ${this.createAccess === 'checking'

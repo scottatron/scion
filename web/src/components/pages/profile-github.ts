@@ -27,8 +27,10 @@ import {
   githubOAuthAuthorizeUrl,
   GITHUB_OAUTH_CHANGED_EVENT,
   getCachedGitHubOAuthState,
+  isGitHubRevoking,
   needsGitHubReauth,
   refreshGitHubOAuthState,
+  takeGitHubOAuthCallbackError,
   type GitHubOAuthState,
 } from '../../client/github-oauth.js';
 
@@ -102,6 +104,8 @@ export class ScionPageProfileGitHub extends LitElement {
   }
 
   private async load(): Promise<void> {
+    const callbackError = takeGitHubOAuthCallbackError();
+    if (callbackError) this.error = callbackError;
     try {
       this.oauth = await refreshGitHubOAuthState();
     } catch (err) {
@@ -141,6 +145,9 @@ export class ScionPageProfileGitHub extends LitElement {
           Disconnect GitHub
         </button>
       `;
+    }
+    if (isGitHubRevoking(oauth)) {
+      return html`<p>Disconnect in progress, try again shortly.</p>`;
     }
     if (needsGitHubReauth(oauth)) {
       return html`

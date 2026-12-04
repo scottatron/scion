@@ -17,7 +17,15 @@
 import { css, html, type TemplateResult } from 'lit';
 
 /** Inline gate shown in create flows until the user has connected GitHub. */
-export function renderGitHubConnectGate(onConnect: () => void): TemplateResult {
+export function renderGitHubConnectGate(onConnect: () => void, revoking = false): TemplateResult {
+  if (revoking) {
+    return html`
+      <div class="github-connect-gate" role="alert">
+        <strong>Disconnect in progress, try again shortly</strong>
+        <p>GitHub is still disconnecting. You can connect again once it finishes.</p>
+      </div>
+    `;
+  }
   return html`
     <div class="github-connect-gate" role="alert">
       <strong>Connect GitHub to continue</strong>

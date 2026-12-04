@@ -27,6 +27,9 @@ import {
   GITHUB_OAUTH_STATUS_PATH,
   githubConnectGateRequired,
   githubOAuthAuthorizeUrl,
+  githubOAuthErrorMessage,
+  isGitHubRevoking,
+  parseGitHubOAuthCallbackCode,
   isGitHubConnected,
   needsGitHubReauth,
   refreshGitHubOAuthState,
@@ -107,5 +110,39 @@ describe('github-oauth state', () => {
     expect(githubConnectGateRequired({ ...base, configured: false })).toBe(false);
     expect(githubConnectGateRequired({ ...base, experimentDisabled: true })).toBe(false);
     expect(githubConnectGateRequired(null)).toBe(false);
+  });
+
+  it('parses only failed-callback redirects and reads the Hub error code', () => {
+    expect(
+      parseGitHubOAuthCallbackCode('?github_oauth=error&github_oauth_code=github_account_in_use')
+    ).toBe('github_account_in_use');
+    expect(parseGitHubOAuthCallbackCode('?github_oauth=error')).toBe('unknown');
+    expect(parseGitHubOAuthCallbackCode('?tab=general')).toBeNull();
+  });
+
+  it('maps known Hub callback codes to copy and falls back to a generic message', () => {
+    expect(githubOAuthErrorMessage('github_account_in_use')).toContain(
+      'already connected to another'
+    );
+    expect(githubOAuthErrorMessage('made_up_code')).toBe('Could not connect GitHub. Try again.');
+  });
+
+  it('flags revoking so no connect link is offered', () => {
+    expect(
+      isGitHubRevoking({
+        configured: true,
+        experimentDisabled: false,
+        status: 'revoking',
+        connected: false,
+      })
+    ).toBe(true);
+    expect(
+      isGitHubRevoking({
+        configured: true,
+        experimentDisabled: false,
+        status: 'unconnected',
+        connected: false,
+      })
+    ).toBe(false);
   });
 });

@@ -34,6 +34,7 @@ import {
   getCachedGitHubOAuthState,
   GITHUB_OAUTH_CHANGED_EVENT,
   githubConnectGateRequired,
+  isGitHubRevoking,
   needsGitHubReauth,
   refreshGitHubOAuthState,
   type GitHubOAuthState,
@@ -157,6 +158,11 @@ export class ScionPageHome extends LitElement {
   private renderGitHubCard(): TemplateResult | typeof nothing {
     const oauth = this.githubOAuth;
     if (!githubConnectGateRequired(oauth) && !needsGitHubReauth(oauth)) return nothing;
+    if (isGitHubRevoking(oauth)) {
+      return html`<div class="github-card" role="status">
+        <strong>Disconnect in progress, try again shortly</strong>
+      </div>`;
+    }
     const reauth = needsGitHubReauth(oauth);
     return html`
       <div class="github-card" role="status">

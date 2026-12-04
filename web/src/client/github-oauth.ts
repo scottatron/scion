@@ -126,6 +126,11 @@ export function isGitHubConnected(state: GitHubOAuthState | null | undefined): b
   return state?.connected === true;
 }
 
+/** True while a disconnect is still revoking at GitHub; connect is refused until it finishes. */
+export function isGitHubRevoking(state: GitHubOAuthState | null | undefined): boolean {
+  return state?.status === 'revoking';
+}
+
 /**
  * True when a create flow must show the "Connect GitHub to continue" gate.
  * Unknown (not yet loaded) state and an unavailable Hub never gate.
@@ -171,4 +176,53 @@ export function takeGitHubOAuthDraft<T>(scope: string): T | null {
   } catch {
     return null;
   }
+}
+
+/** Query params the Hub appends to return_to when the OAuth callback fails. */
+const CALLBACK_PARAM = 'github_oauth';
+const CALLBACK_CODE_PARAM = 'github_oauth_code';
+
+const CALLBACK_ERROR_MESSAGES: Record<string, string> = {
+  github_denied: 'GitHub connection was cancelled.',
+  github_account_in_use: 'That GitHub account is already connected to another Scion user.',
+  github_account_mismatch:
+    "The GitHub account doesn't match your existing connection. Reconnect with the same account, or disconnect first.",
+  github_oauth_misconfigured:
+    'GitHub sign-in is not configured correctly on this Hub. Contact your administrator.',
+  github_oauth_not_configured: 'GitHub sign-in is not available on this Hub.',
+  github_oauth_busy: 'GitHub sign-in is busy. Try again shortly.',
+  github_disconnect_pending: 'Disconnect in progress, try again shortly.',
+  github_revoke_pending: 'Disconnect in progress, try again shortly.',
+  invalid_state: 'Sign-in expired. Start the connection again.',
+  invalid_grant: 'GitHub rejected the sign-in. Try again.',
+};
+
+/** Maps a Hub OAuth error code to user-facing copy. Unknown codes get a generic message. */
+export function githubOAuthErrorMessage(code: string): string {
+  return CALLBACK_ERROR_MESSAGES[code] ?? 'Could not connect GitHub. Try again.';
+}
+
+/**
+ * Returns the error code from a callback redirect query string, or null when the
+ * query does not describe a failed GitHub OAuth callback.
+ */
+export function parseGitHubOAuthCallbackCode(search: string): string | null {
+  const params = new URLSearchParams(search);
+  if (params.get(CALLBACK_PARAM) !== 'error') return null;
+  return params.get(CALLBACK_CODE_PARAM) || 'unknown';
+}
+
+/**
+ * Reads a failed-callback redirect from the current URL, removes the callback
+ * params without a reload, and returns the user-facing message (or null).
+ */
+export function takeGitHubOAuthCallbackError(): string | null {
+  if (typeof window === 'undefined') return null;
+  const url = new URL(window.location.href);
+  const code = parseGitHubOAuthCallbackCode(url.search);
+  if (code === null) return null;
+  url.searchParams.delete(CALLBACK_PARAM);
+  url.searchParams.delete(CALLBACK_CODE_PARAM);
+  window.history.replaceState(window.history.state, '', url.pathname + url.search + url.hash);
+  return githubOAuthErrorMessage(code);
 }
