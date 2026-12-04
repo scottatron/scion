@@ -569,6 +569,8 @@ func (s *Server) rotateLocked(ctx context.Context, cfg githubOAuthSettings, row 
 		if _, err := st.UpdateUserGitHubOAuth(context.WithoutCancel(ctx), row.UserID, store.UserGitHubOAuthCond{Generation: row.Generation, Status: guardStatus},
 			store.UserGitHubOAuthPatch{Status: store.GitHubOAuthStatusReauthRequired, BumpGeneration: true, WipeTokens: true, StatusReason: &reason, ClearRefreshAttempt: true}); err != nil {
 			slog.Error("github oauth: could not mark reauth_required after commit failure", "user_id", row.UserID, "error", err)
+		} else {
+			oauthMetrics.inc(MetricGitHubOAuthReauthRequired, "")
 		}
 	}
 	*g = oauthGrant{}

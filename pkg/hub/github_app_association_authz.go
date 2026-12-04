@@ -58,8 +58,11 @@ import (
 //     b. the project creator's OWN GitHub token (user-scope GITHUB_TOKEN
 //     secret) is accepted by GitHub for the repository: GET /repos with
 //     that token reports at least pull. Write-capable token permissions
-//     need push; a pull-only proof yields a read-only token. The App's
-//     own installation token is never used as proof.
+//     need push; a pull-only proof yields a read-only token. When the
+//     creator has no stored GITHUB_TOKEN, their brokered GitHub App user
+//     (ghu_) token is used the same way, so self-service association needs
+//     no creator PAT. The App's own installation token is never used as
+//     proof.
 //
 // Any inconclusive step (a store or secret lookup error, a GitHub error,
 // timeout or rate limit) refuses: no association and no token.
@@ -294,17 +297,40 @@ func (s *Server) githubBindingUserIsAdmin(ctx context.Context, userID string) (b
 // creator, secret backend, or non-empty stored token exists, and a non-nil
 // error only on a secret-backend failure other than store.ErrNotFound.
 func (s *Server) lookupCreatorGitHubToken(ctx context.Context, project *store.Project) (string, bool, error) {
-	if project == nil || project.CreatedBy == "" || s.secretBackend == nil {
+	if project == nil || project.CreatedBy == "" {
 		return "", false, nil
 	}
-	sv, err := s.secretBackend.Get(ctx, "GITHUB_TOKEN", "user", project.CreatedBy)
-	if err != nil && !errors.Is(err, store.ErrNotFound) {
+	if s.secretBackend != nil {
+		sv, err := s.secretBackend.Get(ctx, "GITHUB_TOKEN", "user", project.CreatedBy)
+		if err != nil && !errors.Is(err, store.ErrNotFound) {
+			return "", false, err
+		}
+		if err == nil && sv != nil && sv.Value != "" {
+			return sv.Value, true, nil
+		}
+	}
+	return s.lookupCreatorBrokeredToken(ctx, project.CreatedBy)
+}
+
+// lookupCreatorBrokeredToken is the ghu_ fallback proof: with no stored
+// GITHUB_TOKEN the creator's own brokered GitHub App user token (refreshed
+// by the broker as needed) proves their repository access. A creator who is
+// not connected, needs re-authorization, or when the broker is unconfigured
+// has no proof (a definitive "no token"); any other broker error is
+// inconclusive.
+func (s *Server) lookupCreatorBrokeredToken(ctx context.Context, userID string) (string, bool, error) {
+	tok, err := s.UserGitHubAccessToken(ctx, userID)
+	switch {
+	case err == nil && tok != "":
+		return tok, true, nil
+	case err == nil,
+		errors.Is(err, ErrGitHubDisconnected),
+		errors.Is(err, ErrGitHubReauthRequired),
+		errors.Is(err, ErrGitHubOAuthNotConfigured):
+		return "", false, nil
+	default:
 		return "", false, err
 	}
-	if err != nil || sv == nil || sv.Value == "" {
-		return "", false, nil
-	}
-	return sv.Value, true, nil
 }
 
 // githubCreatorRepoAccess asks GitHub, with the project creator's own
@@ -312,7 +338,7 @@ func (s *Server) lookupCreatorGitHubToken(ctx context.Context, project *store.Pr
 // no secret backend or no stored token is a definitive refusal; a secret
 // lookup error or an inconclusive GitHub answer is a failed check.
 func (s *Server) githubCreatorRepoAccess(ctx context.Context, project *store.Project, installationID int64, owner, repo string) (githubapp.RepoAccess, error) {
-	if project.CreatedBy == "" || s.secretBackend == nil {
+	if project.CreatedBy == "" {
 		return githubapp.RepoAccess{}, githubCreatorTokenMissingErr{
 			err: fmt.Errorf("%w: no admin binding and no creator GitHub identity to verify", errGitHubAssociationUnauthorized),
 		}
