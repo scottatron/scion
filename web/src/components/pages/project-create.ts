@@ -396,9 +396,8 @@ export class ScionPageProjectCreate extends LitElement {
    */
   private templateNotReadyMessage(): string | null {
     if (this.startFrom === START_BLANK || this.selectedTemplate) return null;
-    return this.templatesLoadFailed
-      ? 'The selected template could not be loaded. Choose another starting point.'
-      : 'Loading template…';
+    if (this.templatesLoading) return 'Loading template…';
+    return 'The selected template could not be loaded. Choose another starting point.';
   }
 
   /** The GitHub gate applies to git-backed projects whose remote is on github.com. */
