@@ -297,6 +297,17 @@ func (s *Server) githubBindingUserIsAdmin(ctx context.Context, userID string) (b
 // creator, secret backend, or non-empty stored token exists, and a non-nil
 // error only on a secret-backend failure other than store.ErrNotFound.
 func (s *Server) lookupCreatorGitHubToken(ctx context.Context, project *store.Project) (string, bool, error) {
+	return s.lookupCreatorToken(ctx, project, true)
+}
+
+// peekCreatorGitHubToken is lookupCreatorGitHubToken for read-model and
+// cache-key paths: it never rotates a brokered ghu_ or waits on the user
+// lock, so a GET cannot burn or stall a grant.
+func (s *Server) peekCreatorGitHubToken(ctx context.Context, project *store.Project) (string, bool, error) {
+	return s.lookupCreatorToken(ctx, project, false)
+}
+
+func (s *Server) lookupCreatorToken(ctx context.Context, project *store.Project, rotate bool) (string, bool, error) {
 	if project == nil || project.CreatedBy == "" {
 		return "", false, nil
 	}
@@ -308,6 +319,10 @@ func (s *Server) lookupCreatorGitHubToken(ctx context.Context, project *store.Pr
 		if err == nil && sv != nil && sv.Value != "" {
 			return sv.Value, true, nil
 		}
+	}
+	if !rotate {
+		tok, ok := s.userGitHubAccessTokenPeek(ctx, project.CreatedBy)
+		return tok, ok, nil
 	}
 	return s.lookupCreatorBrokeredToken(ctx, project.CreatedBy)
 }
@@ -1178,7 +1193,7 @@ func (s *Server) evaluateGitHubAssociationCached(
 		return eval, nil
 	}
 
-	creatorToken, hasToken, err := s.lookupCreatorGitHubToken(ctx, project)
+	creatorToken, hasToken, err := s.peekCreatorGitHubToken(ctx, project)
 	if err != nil {
 		eval.Verified = false
 		eval.ErrorCode = githubAppErrAssociationUnverified
@@ -1237,7 +1252,7 @@ func (s *Server) evaluateGitHubAssociationReadModel(
 ) (githubAssociationCachedEval, error) {
 	// Pre-check creator token so the singleflight / negative-cache key tracks
 	// token changes (rotating a token bypasses any stale negative-cache entry).
-	creatorToken, _, _ := s.lookupCreatorGitHubToken(ctx, project)
+	creatorToken, _, _ := s.peekCreatorGitHubToken(ctx, project)
 	owner, repo, _ := githubapp.RemoteOwnerRepo(project.GitRemote, s.githubAppWebHost())
 	if owner == "" && repo == "" {
 		owner = project.GitRemote

@@ -135,9 +135,11 @@ func TestUserGitHubAccessToken_AmbiguousRefreshFailureNeverDeliversStoredToken(t
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
 	setAccessExpiry(t, e, time.Now().Add(time.Hour))
 	e.gh.tokenCode = http.StatusBadGateway
+	failBefore := oauthMetrics.Value(MetricGitHubOAuthRefreshFailure, "ambiguous")
 
 	tok, err := e.srv.UserGitHubAccessToken(context.Background(), e.user.ID)
 	require.ErrorIs(t, err, ErrGitHubRefreshFailed)
+	assert.Equal(t, failBefore+1, oauthMetrics.Value(MetricGitHubOAuthRefreshFailure, "ambiguous"))
 	assert.Empty(t, tok)
 	assert.Equal(t, store.GitHubOAuthStatusConnected, e.row().Status)
 
@@ -242,4 +244,118 @@ func TestGitHubAssociation_CreatorNotConnectedNoGHUProof(t *testing.T) {
 	token, _, err := srv.MintGitHubAppTokenForProject(context.Background(), p)
 	require.Error(t, err)
 	assert.Empty(t, token)
+}
+
+// Cancelling the caller after GitHub has consumed ghr_ must not lose the
+// rotated pair: the exchange and commit run detached from the caller's ctx.
+func TestUserGitHubAccessToken_CallerCancelMidExchangeStillCommits(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	setAccessExpiry(t, e, time.Now().Add(time.Hour))
+	before := e.row()
+	ctx, cancel := context.WithCancel(context.Background())
+	e.srv.githubOAuthTestHooks = &githubOAuthHooks{BeforeGitHubCall: func(op string) {
+		if op == "refresh" {
+			cancel()
+		}
+	}}
+
+	tok, err := e.srv.UserGitHubAccessToken(ctx, e.user.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "ghu_2", tok)
+	after := e.row()
+	assert.Equal(t, before.Generation+1, after.Generation)
+	assert.Equal(t, store.GitHubOAuthStatusConnected, after.Status)
+}
+
+func TestUserGitHubAccessToken_CancelledBeforeExchangeDoesNotConsumeRefreshToken(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	setAccessExpiry(t, e, time.Now().Add(time.Hour))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := e.srv.UserGitHubAccessToken(ctx, e.user.ID)
+	require.Error(t, err)
+	assert.Equal(t, 0, e.gh.refreshes)
+	assert.Equal(t, store.GitHubOAuthStatusConnected, e.row().Status)
+}
+
+func TestUserGitHubAccessTokenPeek_NeverRotates(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	setAccessExpiry(t, e, time.Now().Add(time.Hour))
+	before := e.row()
+
+	tok, ok := e.srv.userGitHubAccessTokenPeek(context.Background(), e.user.ID)
+	assert.True(t, ok)
+	assert.Equal(t, "ghu_1", tok)
+	assert.Equal(t, 0, e.gh.refreshes)
+	assert.Equal(t, before.Generation, e.row().Generation)
+
+	setAccessExpiry(t, e, time.Now().Add(-time.Minute))
+	_, ok = e.srv.userGitHubAccessTokenPeek(context.Background(), e.user.ID)
+	assert.False(t, ok, "expired token is not returned")
+	assert.Equal(t, 0, e.gh.refreshes)
+}
+
+func TestGitHubAssociation_StoredPATTakesPrecedenceOverGHU(t *testing.T) {
+	srv, st := testServer(t)
+	erinID := tid("erin")
+	gh := newFakeGitHubForAssoc(t)
+	configureFakeGitHubApp(t, srv, gh)
+	createAssocInstallation(t, st, 5603, "acme", "acme/widgets")
+	seedConnectedGHU(t, srv, st, erinID, "ghu_erin")
+	giveUserGitHubToken(t, srv, st, erinID, "ghp_erin")
+	gh.grant("ghp_erin", "acme/widgets", githubapp.RepoAccess{Push: true, Pull: true})
+
+	p := createAssocProject(t, st, "assoc-pat-first", gh.remote("acme", "widgets"), erinID, ptrInt64(5603))
+	token, _, err := srv.MintGitHubAppTokenForProject(context.Background(), p)
+	require.NoError(t, err)
+	assert.NotEmpty(t, token)
+}
+
+func TestGitHubAssociation_NonCreatorGHUNeverConsulted(t *testing.T) {
+	srv, st := testServer(t)
+	frankID, creatorID := tid("frank"), tid("creator-no-token")
+	gh := newFakeGitHubForAssoc(t)
+	configureFakeGitHubApp(t, srv, gh)
+	createAssocInstallation(t, st, 5604, "acme", "acme/widgets")
+	seedConnectedGHU(t, srv, st, frankID, "ghu_frank")
+	gh.grant("ghu_frank", "acme/widgets", githubapp.RepoAccess{Push: true, Pull: true})
+	createTestUserWithRole(t, st, creatorID, "creator@test.dev", store.UserRoleMember, store.SystemRoleHubMember)
+
+	p := createAssocProject(t, st, "assoc-non-creator", gh.remote("acme", "widgets"), creatorID, ptrInt64(5604))
+	token, _, err := srv.MintGitHubAppTokenForProject(context.Background(), p)
+	require.ErrorIs(t, err, errGitHubAssociationUnauthorized)
+	assert.Empty(t, token)
+}
+
+func TestGitHubAssociation_BrokerBusyIsInconclusiveNotUnauthorized(t *testing.T) {
+	srv, st := testServer(t)
+	graceID := tid("grace")
+	gh := newFakeGitHubForAssoc(t)
+	configureFakeGitHubApp(t, srv, gh)
+	createAssocInstallation(t, st, 5605, "acme", "acme/widgets")
+	seedConnectedGHU(t, srv, st, graceID, "ghu_grace")
+	gh.grant("ghu_grace", "acme/widgets", githubapp.RepoAccess{Push: true, Pull: true})
+	locker := srv.githubOAuthLocker()
+	locker.wait = 20 * time.Millisecond
+
+	held, release := make(chan struct{}), make(chan struct{})
+	go func() {
+		_ = locker.withLock(context.Background(), graceID, func(context.Context) error {
+			close(held)
+			<-release
+			return nil
+		})
+	}()
+	<-held
+	defer close(release)
+
+	p := createAssocProject(t, st, "assoc-busy", gh.remote("acme", "widgets"), graceID, ptrInt64(5605))
+	token, _, err := srv.MintGitHubAppTokenForProject(context.Background(), p)
+	require.Error(t, err)
+	assert.Empty(t, token)
+	assert.NotErrorIs(t, err, errGitHubAssociationUnauthorized)
 }

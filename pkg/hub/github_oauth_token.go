@@ -86,12 +86,16 @@ func (s *Server) UserGitHubAccessToken(ctx context.Context, userID string) (stri
 			oauthMetrics.inc(MetricGitHubOAuthRefreshFailure, "bad_refresh_token")
 			return s.markReauthRequired(ctx, row, "bad_refresh_token")
 		case errors.Is(rerr, ErrGitHubRefreshFailed):
-			// Ambiguous: the exchange may have reached GitHub and consumed the
-			// refresh token with the response lost, which also revokes the old
-			// access token (no grace). Never deliver the stored ghu_; the next
-			// attempt either rotates or gets bad_refresh_token and moves the row
-			// to reauth_required.
-			oauthMetrics.inc(MetricGitHubOAuthRefreshFailure, "transient")
+			// Ambiguous: a lost response is indistinguishable from a 5xx that
+			// happened before GitHub consumed the refresh token, and a consumed
+			// token also revokes the old access token (no grace). So we do not
+			// mark reauth_required eagerly (that would burn a healthy grant on
+			// every GitHub blip) and never deliver the stored ghu_; the access
+			// expiry is still under the threshold, so the next call retries and
+			// either rotates or gets bad_refresh_token and moves the row to
+			// reauth_required. The failure is counted for alerting.
+			oauthMetrics.inc(MetricGitHubOAuthRefreshFailure, "ambiguous")
+			oauthMetrics.inc(MetricGitHubOAuthRefresh, "failed")
 			return rerr
 		default:
 			oauthMetrics.inc(MetricGitHubOAuthRefresh, "failed")
@@ -121,4 +125,27 @@ func (s *Server) markReauthRequired(ctx context.Context, row *store.UserGitHubOA
 		oauthMetrics.inc(MetricGitHubOAuthReauthRequired, "")
 	}
 	return ErrGitHubReauthRequired
+}
+
+// userGitHubAccessTokenPeek returns the user's stored ghu_ without ever
+// refreshing, locking or calling GitHub, for read-model and cache-key paths
+// that must stay bounded and must not trigger a rotation. It returns the
+// token while it has not expired (the mint path may rotate it sooner, which
+// only changes the cache key) and ("", false) otherwise. The value is never
+// delivered to an agent.
+func (s *Server) userGitHubAccessTokenPeek(ctx context.Context, userID string) (string, bool) {
+	st := s.githubOAuthStore()
+	if st == nil || !s.githubOAuthCipherReady() {
+		return "", false
+	}
+	row, err := st.GetUserGitHubOAuth(ctx, userID)
+	if err != nil || row.Status != store.GitHubOAuthStatusConnected || row.AccessTokenEnc == "" ||
+		row.AccessTokenExpiresAt == nil || !row.AccessTokenExpiresAt.After(time.Now()) {
+		return "", false
+	}
+	tok, err := s.cipher.Decrypt(row.AccessTokenEnc)
+	if err != nil || tok == "" {
+		return "", false
+	}
+	return tok, true
 }
