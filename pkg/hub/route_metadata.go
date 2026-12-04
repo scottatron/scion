@@ -326,6 +326,22 @@ var routeMetadataTable = map[string]RouteMetadata{
 		Pattern: "/api/v1/users/me/delegations/revoke-all", RouteID: "users.me.delegations.revokeAll",
 		Classification: RouteAuthenticated,
 	},
+	"GET /api/v1/github-oauth/authorize": {
+		Pattern: "GET /api/v1/github-oauth/authorize", RouteID: "githubOAuth.authorize",
+		Classification: RouteAuthenticated,
+	},
+	"GET /api/v1/github-oauth/callback": {
+		Pattern: "GET /api/v1/github-oauth/callback", RouteID: "githubOAuth.callback",
+		Classification: RouteAuthenticated,
+	},
+	"GET /api/v1/github-oauth/status": {
+		Pattern: "GET /api/v1/github-oauth/status", RouteID: "githubOAuth.status",
+		Classification: RouteAuthenticated,
+	},
+	"DELETE /api/v1/github-oauth": {
+		Pattern: "DELETE /api/v1/github-oauth", RouteID: "githubOAuth.disconnect",
+		Classification: RouteAuthenticated,
+	},
 	"/api/v1/users/me/terminal-workspace": {
 		Pattern: "/api/v1/users/me/terminal-workspace", RouteID: "users.me.terminalWorkspace",
 		Classification: RouteAuthenticated,

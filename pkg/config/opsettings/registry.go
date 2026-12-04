@@ -314,6 +314,8 @@ func init() {
 				"server.github_app.private_key_path", "server.github_app.app_slug",
 				"server.github_app.command_mention_aliases",
 				"server.github_app.extra_repos_policy",
+				"server.github_app.oauth_client_id", "server.github_app.oauth_client_secret_path",
+				"server.github_app.oauth_redirect_url", "server.github_app.oauth_api_base_url",
 			},
 			New: func() any { return &GitHubAppSettings{} },
 			// The agent dispatcher sets up its GitHub App token minter at

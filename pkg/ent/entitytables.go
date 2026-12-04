@@ -136,6 +136,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletion"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userdeletionagent"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usergithuboauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/webhookendpoint"
 )
@@ -949,6 +950,12 @@ var EntityTables = []EntityTable{
 		Table:   userexeccontainer.Table,
 		PK:      userexeccontainer.FieldID,
 		Columns: userexeccontainer.Columns,
+	},
+	{
+		Client:  "UserGitHubOAuth",
+		Table:   usergithuboauth.Table,
+		PK:      usergithuboauth.FieldID,
+		Columns: usergithuboauth.Columns,
 	},
 	{
 		Client:  "UserTerminalWorkspace",

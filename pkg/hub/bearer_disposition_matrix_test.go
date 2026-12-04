@@ -49,6 +49,14 @@ type bearerMatrixExclusion struct {
 // TestBearerMatrixExclusions_NotStaleAndPinned keeps every key live and
 // every Pin declared.
 var bearerMatrixExclusions = map[liveInventoryKey]bearerMatrixExclusion{
+	{OperationID: "user.githuboauth", Method: "GET", Pattern: "/api/v1/github-oauth/authorize"}: {
+		Reason: "the route answers 404 while the hub.github_user_oauth experiment is off, as in this fixture, so a bearer token gets 404 before requireSessionCredentialFor. The dedicated test enables the experiment and verifies session_only INTERACTIVE_STATE",
+		Pin:    "TestGitHubOAuth_ScopedTokensRejected",
+	},
+	{OperationID: "user.githuboauth", Method: "GET", Pattern: "/api/v1/github-oauth/callback"}: {
+		Reason: "the route answers 404 while the hub.github_user_oauth experiment is off, as in this fixture, so a bearer token gets 404 before requireSessionCredentialFor. The dedicated test enables the experiment and verifies session_only INTERACTIVE_STATE",
+		Pin:    "TestGitHubOAuth_ScopedTokensRejected",
+	},
 	{OperationID: "broker.read", Method: "GET", Pattern: "/api/v1/runtime-brokers/{id}/conversion-plan"}: {
 		Reason: "the route answers 404 while the hub.flat_runtime_brokers experiment is off, as in this fixture, and for a Runtime Broker that never reported a conversion plan, so the admitting token cannot reach a target here. The dedicated test enables the experiment, stores a plan from the broker's heartbeat and drives the route with a broker:read token and a token without it",
 		Pin:    "TestConversionPlanGet_ScopedTokens",

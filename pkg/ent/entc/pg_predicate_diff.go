@@ -106,6 +106,14 @@ var postgresNormalizedIndexPredicates = map[pgIndexKey]pgPredicatePair{
 		desired: "body_sha256 <> ''",
 		current: "((body_sha256)::text <> ''::text)",
 	},
+	{table: "user_github_oauth", index: "usergithuboauth_github_user_id"}: {
+		desired: "github_user_id IS NOT NULL AND status IN ('connected', 'revoking', 'reauth_required')",
+		current: "((github_user_id IS NOT NULL) AND ((status)::text = ANY ((ARRAY['connected'::character varying, 'revoking'::character varying, 'reauth_required'::character varying])::text[])))",
+	},
+	{table: "user_github_oauth", index: "usergithuboauth_status"}: {
+		desired: "status = 'revoking'",
+		current: "((status)::text = 'revoking'::text)",
+	},
 	{table: "users", index: "user_home_issuer_federated_email"}: {
 		desired: "kind = 'federated'",
 		current: "((kind)::text = 'federated'::text)",

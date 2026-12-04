@@ -836,11 +836,16 @@ type MaintenanceConfig struct {
 
 // GitHubAppServerConfig holds the GitHub App configuration for the Hub server.
 type GitHubAppServerConfig struct {
-	AppID          int64
-	PrivateKeyPath string
-	PrivateKey     string
-	WebhookSecret  string
-	APIBaseURL     string
+	AppID int64
+	// Per-user OAuth (github-oauth-broker-contract §5.0).
+	OAuthClientID         string
+	OAuthClientSecretPath string
+	OAuthRedirectURL      string
+	OAuthAPIBaseURL       string
+	PrivateKeyPath        string
+	PrivateKey            string
+	WebhookSecret         string
+	APIBaseURL            string
 	// RawBaseURL overrides the origin used to build raw file-content URLs
 	// (default https://raw.githubusercontent.com). Set alongside APIBaseURL
 	// for GitHub Enterprise or for tests that serve fixture content.
@@ -2428,6 +2433,12 @@ type Server struct {
 	secretBackend     secret.SecretBackend // Optional secret backend
 	agentTokenService *AgentTokenService   // Agent JWT token service
 	userTokenService  *UserTokenService    // User JWT token service
+	// Per-user GitHub OAuth broker state (github_oauth_broker.go).
+	githubOAuthOnce      sync.Once
+	githubOAuthLock      *userOAuthLocker
+	githubOAuthClient    *http.Client
+	githubOAuthTestHooks *githubOAuthHooks
+	githubOAuthSweep     githubOAuthSweepState
 	// downloadKeys sign skill file capability URLs (#1792); artifactViewKeys
 	// sign artifact view capabilities (pkg/artifacts RouteView);
 	// attachmentDeliveryKeys sign attachment delivery capabilities
@@ -8327,6 +8338,7 @@ func (s *Server) registerSchedulerHandlers() {
 
 	// Register GitHub App health check if the app is configured
 	s.syncGitHubAppHealthCheckSchedule()
+	s.registerGitHubOAuthRevokeSweep()
 
 	// Register the scheduled release update check unless the update policy
 	// is disabled. The handler skips hubs whose effective mode is git.
@@ -9229,6 +9241,12 @@ func (s *Server) registerRoutes() {
 		entryID = strings.TrimSuffix(entryID, "/")
 		s.handleUserMeInjectedSkillByID(w, r, entryID)
 	}))
+
+	// Per-user GitHub App OAuth connect/disconnect (github-oauth-broker-contract §6).
+	s.mux.HandleFunc("GET /api/v1/github-oauth/authorize", s.guarded("GET /api/v1/github-oauth/authorize", s.handleGitHubOAuthAuthorize))
+	s.mux.HandleFunc("GET /api/v1/github-oauth/callback", s.guarded("GET /api/v1/github-oauth/callback", s.handleGitHubOAuthCallback))
+	s.mux.HandleFunc("GET /api/v1/github-oauth/status", s.guarded("GET /api/v1/github-oauth/status", s.handleGitHubOAuthStatus))
+	s.mux.HandleFunc("DELETE /api/v1/github-oauth", s.guarded("DELETE /api/v1/github-oauth", s.handleGitHubOAuthDisconnect))
 
 	// Agent delegation grants the caller issued (.design/agent-delegation.md
 	// §7); session only, and available while hub.agent_delegation is off.

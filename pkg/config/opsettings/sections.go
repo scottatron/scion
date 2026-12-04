@@ -169,6 +169,10 @@ type GitHubAppSettings struct {
 	AppSlug               string   `json:"app_slug,omitempty"`
 	CommandMentionAliases []string `json:"command_mention_aliases,omitempty"`
 	ExtraReposPolicy      string   `json:"extra_repos_policy,omitempty"`
+	OAuthClientID         string   `json:"oauth_client_id,omitempty"`
+	OAuthClientSecretPath string   `json:"oauth_client_secret_path,omitempty"`
+	OAuthRedirectURL      string   `json:"oauth_redirect_url,omitempty"`
+	OAuthAPIBaseURL       string   `json:"oauth_api_base_url,omitempty"`
 }
 
 // Compiled defaults for JiraSettings.

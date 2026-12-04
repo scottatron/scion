@@ -126,6 +126,7 @@ type CompositeStore struct {
 	*ExternalIdentityStore
 	*AgentReincarnationStore
 	*UserTerminalWorkspaceStore
+	*UserGitHubOAuthStore
 	*UserExecContainerStore
 	*HubInstanceStore
 	*TestIdentityDelegationStore
@@ -333,6 +334,8 @@ func newTxCompositeStore(tx *ent.Tx) *CompositeStore {
 	txStore.HubSettingStore.inTx = true
 	txStore.JiraServiceAccountStore.inTx = true
 	txStore.PricingConfigStore.inTx = true
+	txStore.UserGitHubOAuthStore.inTx = true
+	txStore.UserGitHubOAuthStore.txFencedWrite = &txStore.SecretStore.txFencedWrite
 	return txStore
 }
 
@@ -385,6 +388,7 @@ func NewCompositeStore(client *ent.Client) *CompositeStore {
 		ExternalIdentityStore:       NewExternalIdentityStore(client),
 		AgentReincarnationStore:     NewAgentReincarnationStore(client),
 		UserTerminalWorkspaceStore:  NewUserTerminalWorkspaceStore(client),
+		UserGitHubOAuthStore:        NewUserGitHubOAuthStore(client),
 		UserExecContainerStore:      NewUserExecContainerStore(client),
 		HubInstanceStore:            NewHubInstanceStore(client),
 		TestIdentityDelegationStore: NewTestIdentityDelegationStore(client),

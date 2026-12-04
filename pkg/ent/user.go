@@ -14,6 +14,7 @@ import (
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/testidentitylogincode"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/user"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userexeccontainer"
+	"github.com/GoogleCloudPlatform/scion/pkg/ent/usergithuboauth"
 	"github.com/GoogleCloudPlatform/scion/pkg/ent/userterminalworkspace"
 	"github.com/google/uuid"
 )
@@ -85,11 +86,13 @@ type UserEdges struct {
 	TerminalWorkspace *UserTerminalWorkspace `json:"terminal_workspace,omitempty"`
 	// ExecContainer holds the value of the exec_container edge.
 	ExecContainer *UserExecContainer `json:"exec_container,omitempty"`
+	// GithubOauth holds the value of the github_oauth edge.
+	GithubOauth *UserGitHubOAuth `json:"github_oauth,omitempty"`
 	// TestIdentityLoginCode holds the value of the test_identity_login_code edge.
 	TestIdentityLoginCode *TestIdentityLoginCode `json:"test_identity_login_code,omitempty"`
 	// loadedTypes holds the information for reporting if a
 	// type was loaded (or requested) in eager-loading or not.
-	loadedTypes [7]bool
+	loadedTypes [8]bool
 }
 
 // OwnedGroupsOrErr returns the OwnedGroups value or an error if the edge
@@ -150,12 +153,23 @@ func (e UserEdges) ExecContainerOrErr() (*UserExecContainer, error) {
 	return nil, &NotLoadedError{edge: "exec_container"}
 }
 
+// GithubOauthOrErr returns the GithubOauth value or an error if the edge
+// was not loaded in eager-loading, or loaded but was not found.
+func (e UserEdges) GithubOauthOrErr() (*UserGitHubOAuth, error) {
+	if e.GithubOauth != nil {
+		return e.GithubOauth, nil
+	} else if e.loadedTypes[6] {
+		return nil, &NotFoundError{label: usergithuboauth.Label}
+	}
+	return nil, &NotLoadedError{edge: "github_oauth"}
+}
+
 // TestIdentityLoginCodeOrErr returns the TestIdentityLoginCode value or an error if the edge
 // was not loaded in eager-loading, or loaded but was not found.
 func (e UserEdges) TestIdentityLoginCodeOrErr() (*TestIdentityLoginCode, error) {
 	if e.TestIdentityLoginCode != nil {
 		return e.TestIdentityLoginCode, nil
-	} else if e.loadedTypes[6] {
+	} else if e.loadedTypes[7] {
 		return nil, &NotFoundError{label: testidentitylogincode.Label}
 	}
 	return nil, &NotLoadedError{edge: "test_identity_login_code"}
@@ -378,6 +392,11 @@ func (_m *User) QueryTerminalWorkspace() *UserTerminalWorkspaceQuery {
 // QueryExecContainer queries the "exec_container" edge of the User entity.
 func (_m *User) QueryExecContainer() *UserExecContainerQuery {
 	return NewUserClient(_m.config).QueryExecContainer(_m)
+}
+
+// QueryGithubOauth queries the "github_oauth" edge of the User entity.
+func (_m *User) QueryGithubOauth() *UserGitHubOAuthQuery {
+	return NewUserClient(_m.config).QueryGithubOauth(_m)
 }
 
 // QueryTestIdentityLoginCode queries the "test_identity_login_code" edge of the User entity.
