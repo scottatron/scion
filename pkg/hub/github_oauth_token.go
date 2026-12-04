@@ -114,7 +114,9 @@ func (s *Server) UserGitHubAccessToken(ctx context.Context, userID string) (stri
 // markReauthRequired moves a connected row to reauth_required, wiping its
 // tokens. It always returns ErrGitHubReauthRequired unless the write failed.
 func (s *Server) markReauthRequired(ctx context.Context, row *store.UserGitHubOAuth, reason string) error {
-	ok, err := s.githubOAuthStore().UpdateUserGitHubOAuth(context.WithoutCancel(ctx), row.UserID,
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubOAuthDetachedBudget)
+	defer cancel()
+	ok, err := s.githubOAuthStore().UpdateUserGitHubOAuth(ctx, row.UserID,
 		store.UserGitHubOAuthCond{Generation: row.Generation, Status: store.GitHubOAuthStatusConnected},
 		store.UserGitHubOAuthPatch{Status: store.GitHubOAuthStatusReauthRequired, BumpGeneration: true, WipeTokens: true, StatusReason: &reason, ClearRefreshAttempt: true})
 	if err != nil {
@@ -123,29 +125,35 @@ func (s *Server) markReauthRequired(ctx context.Context, row *store.UserGitHubOA
 	}
 	if ok {
 		oauthMetrics.inc(MetricGitHubOAuthReauthRequired, "")
+		oauthMetrics.inc(MetricGitHubOAuthRefresh, "reauth_required")
 	}
 	return ErrGitHubReauthRequired
 }
 
-// userGitHubAccessTokenPeek returns the user's stored ghu_ without ever
-// refreshing, locking or calling GitHub, for read-model and cache-key paths
-// that must stay bounded and must not trigger a rotation. It returns the
-// token while it has not expired (the mint path may rotate it sooner, which
-// only changes the cache key) and ("", false) otherwise. The value is never
-// delivered to an agent.
-func (s *Server) userGitHubAccessTokenPeek(ctx context.Context, userID string) (string, bool) {
+// userGitHubAccessTokenPeek reports whether userID has a connected brokered
+// grant, without refreshing, locking or calling GitHub, for read-model and
+// cache-key paths that must stay bounded and must not trigger a rotation.
+// ok is true while the grant can still be refreshed (unexpired refresh
+// token); tok is the stored ghu_ only while it is unexpired and is "" once
+// it has expired (the mint path rotates it). The token is only ever used for
+// a cache key or a bounded live check, never delivered to an agent.
+func (s *Server) userGitHubAccessTokenPeek(ctx context.Context, userID string) (tok string, ok bool) {
 	st := s.githubOAuthStore()
 	if st == nil || !s.githubOAuthCipherReady() {
 		return "", false
 	}
 	row, err := st.GetUserGitHubOAuth(ctx, userID)
-	if err != nil || row.Status != store.GitHubOAuthStatusConnected || row.AccessTokenEnc == "" ||
-		row.AccessTokenExpiresAt == nil || !row.AccessTokenExpiresAt.After(time.Now()) {
+	if err != nil || row.Status != store.GitHubOAuthStatusConnected {
 		return "", false
 	}
-	tok, err := s.cipher.Decrypt(row.AccessTokenEnc)
-	if err != nil || tok == "" {
-		return "", false
+	now := time.Now()
+	if row.AccessTokenEnc != "" && row.AccessTokenExpiresAt != nil && row.AccessTokenExpiresAt.After(now) {
+		if tok, err := s.cipher.Decrypt(row.AccessTokenEnc); err == nil && tok != "" {
+			return tok, true
+		}
 	}
-	return tok, true
+	if row.RefreshTokenEnc != "" && row.RefreshTokenExpiresAt != nil && row.RefreshTokenExpiresAt.After(now) {
+		return "", true
+	}
+	return "", false
 }

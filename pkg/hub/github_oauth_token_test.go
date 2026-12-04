@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -162,6 +163,7 @@ func seedConnectedGHU(t *testing.T, srv *Server, st store.Store, userID, ghu str
 	srv.mu.Lock()
 	srv.config.GitHubAppConfig.OAuthClientID = "Iv1.test"
 	srv.config.GitHubAppConfig.OAuthClientSecretPath = secretPath
+	srv.config.GitHubAppConfig.OAuthAPIBaseURL = srv.config.GitHubAppConfig.APIBaseURL
 	srv.mu.Unlock()
 	srv.githubOAuthClient = &http.Client{Transport: newFakeOAuthGitHub()}
 	createTestUserWithRole(t, st, userID, userID+"@test.dev", store.UserRoleMember, store.SystemRoleHubMember)
@@ -358,4 +360,80 @@ func TestGitHubAssociation_BrokerBusyIsInconclusiveNotUnauthorized(t *testing.T)
 	require.Error(t, err)
 	assert.Empty(t, token)
 	assert.NotErrorIs(t, err, errGitHubAssociationUnauthorized)
+	assert.ErrorIs(t, err, errGitHubAssociationCheckFailed)
+}
+
+// A ghu_ minted by one GitHub instance must never be sent to another.
+func TestGitHubAssociation_GHUNotForwardedToDifferentInstance(t *testing.T) {
+	srv, st := testServer(t)
+	hankID := tid("hank")
+	gh := newFakeGitHubForAssoc(t)
+	configureFakeGitHubApp(t, srv, gh)
+	createAssocInstallation(t, st, 5606, "acme", "acme/widgets")
+	seedConnectedGHU(t, srv, st, hankID, "ghu_hank")
+	gh.grant("ghu_hank", "acme/widgets", githubapp.RepoAccess{Push: true, Pull: true})
+	srv.mu.Lock()
+	srv.config.GitHubAppConfig.OAuthAPIBaseURL = "https://api.github.com"
+	srv.mu.Unlock()
+
+	p := createAssocProject(t, st, "assoc-ghu-mismatch", gh.remote("acme", "widgets"), hankID, ptrInt64(5606))
+	token, _, err := srv.MintGitHubAppTokenForProject(context.Background(), p)
+	require.ErrorIs(t, err, errGitHubAssociationUnauthorized)
+	assert.Empty(t, token)
+	_, ok := srv.userGitHubAccessTokenPeek(context.Background(), hankID)
+	assert.True(t, ok)
+	tok, has, err := srv.peekCreatorGitHubToken(context.Background(), p)
+	require.NoError(t, err)
+	assert.False(t, has)
+	assert.Empty(t, tok)
+}
+
+// Read-model authorization must never rotate, even near expiry.
+func TestGitHubAssociation_ReadModelNeverRotatesNearExpiry(t *testing.T) {
+	srv, st := testServer(t)
+	ivyID := tid("ivy")
+	gh := newFakeGitHubForAssoc(t)
+	configureFakeGitHubApp(t, srv, gh)
+	createAssocInstallation(t, st, 5607, "acme", "acme/widgets")
+	seedConnectedGHU(t, srv, st, ivyID, "ghu_ivy")
+	gh.grant("ghu_ivy", "acme/widgets", githubapp.RepoAccess{Push: true, Pull: true})
+	fake := newFakeOAuthGitHub()
+	srv.githubOAuthClient = &http.Client{Transport: fake}
+	row, err := srv.githubOAuthStore().GetUserGitHubOAuth(context.Background(), ivyID)
+	require.NoError(t, err)
+	ok, err := srv.githubOAuthStore().UpdateUserGitHubOAuth(context.Background(), ivyID, store.UserGitHubOAuthCond{Generation: row.Generation},
+		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{AccessEnc: row.AccessTokenEnc, RefreshEnc: row.RefreshTokenEnc,
+			AccessExpiresAt: time.Now().Add(time.Hour), RefreshExpiresAt: time.Now().Add(24 * time.Hour)}})
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	p := createAssocProject(t, st, "assoc-readmodel", gh.remote("acme", "widgets"), ivyID, ptrInt64(5607))
+	_, _ = srv.authorizeGitHubAppAssociation(withNoBrokerRotation(context.Background()), p, 5607)
+	assert.Equal(t, 0, fake.refreshes)
+	after, err := srv.githubOAuthStore().GetUserGitHubOAuth(context.Background(), ivyID)
+	require.NoError(t, err)
+	assert.Equal(t, row.Generation, after.Generation)
+}
+
+// A commit that landed but whose acknowledgement was lost must be reconciled,
+// not revoked and abandoned.
+func TestUserGitHubAccessToken_LostCommitAckReconciles(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	setAccessExpiry(t, e, time.Now().Add(time.Hour))
+	before := e.row()
+	e.srv.githubOAuthTestHooks = &githubOAuthHooks{LostCommitAck: func(attempt int) error {
+		if attempt == 0 {
+			return errors.New("connection reset")
+		}
+		return nil
+	}}
+
+	tok, err := e.srv.UserGitHubAccessToken(context.Background(), e.user.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "ghu_2", tok)
+	after := e.row()
+	assert.Equal(t, before.Generation+1, after.Generation)
+	assert.Equal(t, store.GitHubOAuthStatusConnected, after.Status)
+	assert.Empty(t, e.gh.revoked)
 }

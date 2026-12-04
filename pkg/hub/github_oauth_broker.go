@@ -54,6 +54,10 @@ var (
 const (
 	githubOAuthCallTimeout       = 10 * time.Second
 	githubOAuthDefaultRefreshTTL = 15897600 * time.Second
+	// githubOAuthDetachedBudget bounds work that must survive caller
+	// cancellation (post-exchange persist, revoke, reauth write): the exchange
+	// call timeout, the revoke call timeout, and slack for the commit retries.
+	githubOAuthDetachedBudget = 3 * githubOAuthCallTimeout
 )
 
 // githubOAuthRevokeSweepAge is how long a row must sit in revoking before the
@@ -72,6 +76,9 @@ type githubOAuthHooks struct {
 	// CommitFault, when non-nil, is consulted before each rotation commit
 	// attempt (attempt starts at 0); a non-nil error aborts that attempt.
 	CommitFault func(attempt int) error
+	// LostCommitAck, when non-nil, runs after a rotation commit was applied;
+	// a non-nil error simulates the acknowledgement being lost.
+	LostCommitAck func(attempt int) error
 }
 
 // githubOAuthSettings is the resolved OAuth client configuration.
@@ -505,19 +512,24 @@ func (s *Server) rotateLocked(ctx context.Context, cfg githubOAuthSettings, row 
 	if err := ctx.Err(); err != nil {
 		return nil, 0, err
 	}
-	// From here the exchange may consume the refresh token, so the rest of the
-	// sequence must not be cut short by the caller's cancellation or deadline:
-	// a lost response would burn the grant.
-	ctx = context.WithoutCancel(ctx)
+	base := ctx
 	now := time.Now()
 	refresh, err := s.cipher.Decrypt(row.RefreshTokenEnc)
 	if err != nil || refresh == "" {
 		return nil, 0, ErrGitHubTokenUnavailable
 	}
+	// The attempt marker is written before anything is consumed, so it keeps
+	// the caller's cancellation and deadline.
 	if ok, err := st.UpdateUserGitHubOAuth(ctx, row.UserID, store.UserGitHubOAuthCond{Generation: row.Generation, Status: guardStatus},
 		store.UserGitHubOAuthPatch{RefreshAttemptStarted: &now}); err != nil || !ok {
 		return nil, 0, ErrGitHubRefreshFailed
 	}
+	// From here the exchange may consume the refresh token, so the rest of the
+	// sequence must not be cut short by the caller's cancellation (a lost
+	// response would burn the grant). It runs under a Hub-owned deadline so it
+	// cannot hold the per-user lock indefinitely.
+	ctx, cancelDetached := context.WithTimeout(context.WithoutCancel(base), githubOAuthDetachedBudget)
+	defer cancelDetached()
 	resp, err := s.tokenRequest(ctx, cfg, "refresh", url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}})
 	if err != nil {
 		var ae *githubOAuthAPIError
@@ -538,7 +550,7 @@ func (s *Server) rotateLocked(ctx context.Context, cfg githubOAuthSettings, row 
 	}
 	sealed, err := s.sealGrant(g)
 	if err != nil {
-		s.abandonRotatedGrant(ctx, cfg, row, guardStatus, g, "refresh_seal_failed")
+		s.abandonRotatedGrant(base, cfg, row, guardStatus, g, "refresh_seal_failed")
 		return nil, 0, ErrGitHubTokenUnavailable
 	}
 	refreshedAt := time.Now()
@@ -555,16 +567,27 @@ func (s *Server) rotateLocked(ctx context.Context, cfg githubOAuthSettings, row 
 			}
 		}
 		var ok bool
-		ok, commitErr = st.UpdateUserGitHubOAuth(context.WithoutCancel(ctx), row.UserID, store.UserGitHubOAuthCond{Generation: row.Generation, Status: guardStatus}, patch)
+		ok, commitErr = st.UpdateUserGitHubOAuth(ctx, row.UserID, store.UserGitHubOAuthCond{Generation: row.Generation, Status: guardStatus}, patch)
 		if commitErr == nil && ok {
+			if h := s.githubOAuthTestHooks; h != nil && h.LostCommitAck != nil {
+				if commitErr = h.LostCommitAck(attempt); commitErr != nil {
+					continue
+				}
+			}
 			return g, row.Generation + 1, nil
 		}
 		if commitErr == nil {
-			// Lost a race that the lock should have prevented: the new pair
-			// was never persisted and the old refresh token is consumed.
-			s.abandonRotatedGrant(ctx, cfg, row, guardStatus, g, "refresh_commit_conflict")
+			// The CAS missed. A write whose acknowledgement was lost may
+			// still have landed; only an unpersisted grant is abandoned.
+			if s.rotationCommitted(ctx, row, guardStatus, g) {
+				return g, row.Generation + 1, nil
+			}
+			s.abandonRotatedGrant(base, cfg, row, guardStatus, g, "refresh_commit_conflict")
 			return nil, 0, ErrGitHubTokenUnavailable
 		}
+	}
+	if s.rotationCommitted(ctx, row, guardStatus, g) {
+		return g, row.Generation + 1, nil
 	}
 	slog.Error("github oauth refresh commit failed after exchange", "user_id", row.UserID, "attempts", len(githubOAuthCommitRetryDelays)+1)
 	oauthMetrics.inc(MetricGitHubOAuthRefreshFailure, "commit_failed")
@@ -573,7 +596,7 @@ func (s *Server) rotateLocked(ctx context.Context, cfg githubOAuthSettings, row 
 	// the orphaned token, then force re-auth rather than leaving a row whose
 	// refresh token will fail forever. A revoking row stays revoking so the
 	// disconnect sweep can finish it.
-	s.abandonRotatedGrant(ctx, cfg, row, guardStatus, g, "refresh_commit_failed")
+	s.abandonRotatedGrant(base, cfg, row, guardStatus, g, "refresh_commit_failed")
 	return nil, 0, ErrGitHubTokenUnavailable
 }
 
@@ -583,17 +606,31 @@ func (s *Server) rotateLocked(ctx context.Context, cfg githubOAuthSettings, row 
 // the disconnect sweep can finish it).
 func (s *Server) abandonRotatedGrant(ctx context.Context, cfg githubOAuthSettings, row *store.UserGitHubOAuth, guardStatus string, g *oauthGrant, reason string) {
 	st := s.githubOAuthStore()
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), githubOAuthDetachedBudget)
+	defer cancel()
 	s.bestEffortRevoke(ctx, cfg, "token", g.Access)
 	*g = oauthGrant{}
 	if guardStatus == store.GitHubOAuthStatusRevoking {
 		return
 	}
-	if ok, err := st.UpdateUserGitHubOAuth(context.WithoutCancel(ctx), row.UserID, store.UserGitHubOAuthCond{Generation: row.Generation, Status: guardStatus},
+	if ok, err := st.UpdateUserGitHubOAuth(ctx, row.UserID, store.UserGitHubOAuthCond{Generation: row.Generation, Status: guardStatus},
 		store.UserGitHubOAuthPatch{Status: store.GitHubOAuthStatusReauthRequired, BumpGeneration: true, WipeTokens: true, StatusReason: &reason, ClearRefreshAttempt: true}); err != nil {
 		slog.Error("github oauth: could not mark reauth_required after failed rotation", "user_id", row.UserID, "error", err)
 	} else if ok {
 		oauthMetrics.inc(MetricGitHubOAuthReauthRequired, "")
 	}
+}
+
+// rotationCommitted reports whether the rotation commit for g actually landed
+// (a write whose acknowledgement was lost): the row is one generation ahead,
+// in the guarded status, and holds g's access token.
+func (s *Server) rotationCommitted(ctx context.Context, row *store.UserGitHubOAuth, guardStatus string, g *oauthGrant) bool {
+	cur, err := s.githubOAuthStore().GetUserGitHubOAuth(ctx, row.UserID)
+	if err != nil || cur.Generation != row.Generation+1 || cur.Status != guardStatus || cur.AccessTokenEnc == "" {
+		return false
+	}
+	access, err := s.cipher.Decrypt(cur.AccessTokenEnc)
+	return err == nil && access == g.Access
 }
 
 // disconnectGitHubOAuth implements contract §3.6. A nil error means the row
