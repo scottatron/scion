@@ -1,0 +1,155 @@
+/**
+ * Copyright 2026 Google LLC
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+/**
+ * Shared GitHub connection state for the signed-in user. Backed by the Hub's
+ * /api/v1/github-oauth endpoints (Task 3a). Components read the cached state,
+ * call refresh() after actions, and listen for GITHUB_OAUTH_CHANGED_EVENT.
+ */
+
+import { apiFetch, parseApiError } from './api.js';
+
+export const GITHUB_OAUTH_STATUS_PATH = '/api/v1/github-oauth/status';
+export const GITHUB_OAUTH_AUTHORIZE_PATH = '/api/v1/github-oauth/authorize';
+export const GITHUB_OAUTH_DISCONNECT_PATH = '/api/v1/github-oauth';
+
+/** Window event dispatched after the cached GitHub connection state changes. */
+export const GITHUB_OAUTH_CHANGED_EVENT = 'scion:github-oauth-changed';
+
+/** Connection states reported by GET /api/v1/github-oauth/status. */
+export type GitHubOAuthStatusValue = 'unconnected' | 'connected' | 'revoking' | 'reauth_required';
+
+/** GET /api/v1/github-oauth/status response (fields the web UI uses). */
+export interface GitHubOAuthState {
+  configured: boolean;
+  experimentDisabled: boolean;
+  status: GitHubOAuthStatusValue;
+  connected: boolean;
+  githubLogin?: string;
+  displayName?: string;
+  noreplyEmail?: string;
+  statusReason?: string;
+}
+
+interface RawGitHubOAuthStatus {
+  configured?: boolean;
+  experiment_disabled?: boolean;
+  status?: string;
+  connected?: boolean;
+  github_login?: string;
+  display_name?: string;
+  noreply_email?: string;
+  status_reason?: string;
+}
+
+let cached: GitHubOAuthState | null = null;
+let inflight: Promise<GitHubOAuthState> | null = null;
+
+function normalize(raw: RawGitHubOAuthStatus): GitHubOAuthState {
+  const status = (raw.status ?? 'unconnected') as GitHubOAuthStatusValue;
+  return {
+    configured: raw.configured === true,
+    experimentDisabled: raw.experiment_disabled === true,
+    status,
+    connected: raw.connected === true && status === 'connected',
+    githubLogin: raw.github_login || undefined,
+    displayName: raw.display_name || undefined,
+    noreplyEmail: raw.noreply_email || undefined,
+    statusReason: raw.status_reason || undefined,
+  };
+}
+
+function publish(state: GitHubOAuthState): void {
+  cached = state;
+  if (typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent(GITHUB_OAUTH_CHANGED_EVENT, { detail: state }));
+  }
+}
+
+/** Returns the most recently fetched state, or null before the first refresh. */
+export function getCachedGitHubOAuthState(): GitHubOAuthState | null {
+  return cached;
+}
+
+/** Fetches the caller's connection state, de-duplicating concurrent calls. */
+export async function refreshGitHubOAuthState(): Promise<GitHubOAuthState> {
+  if (inflight) return inflight;
+  inflight = (async () => {
+    const res = await apiFetch(GITHUB_OAUTH_STATUS_PATH);
+    if (!res.ok) {
+      const info = await parseApiError(res, 'Could not load GitHub connection status');
+      throw new Error(info.message);
+    }
+    const state = normalize((await res.json()) as RawGitHubOAuthStatus);
+    publish(state);
+    return state;
+  })();
+  try {
+    return await inflight;
+  } finally {
+    inflight = null;
+  }
+}
+
+/** Builds the browser URL that starts the OAuth connect flow and returns to returnTo. */
+export function githubOAuthAuthorizeUrl(returnTo: string): string {
+  const params = new URLSearchParams({ return_to: returnTo });
+  return `${GITHUB_OAUTH_AUTHORIZE_PATH}?${params.toString()}`;
+}
+
+/** Disconnects GitHub (revokes at GitHub) and refreshes the cached state. */
+export async function disconnectGitHubOAuth(): Promise<GitHubOAuthState | null> {
+  const res = await apiFetch(GITHUB_OAUTH_DISCONNECT_PATH, { method: 'DELETE' });
+  if (!res.ok) {
+    const info = await parseApiError(res, 'Could not disconnect GitHub');
+    throw new Error(info.message);
+  }
+  return refreshGitHubOAuthState();
+}
+
+/** True when a GitHub-backed action can run without reconnecting first. */
+export function isGitHubConnected(state: GitHubOAuthState | null | undefined): boolean {
+  return state?.connected === true;
+}
+
+/** True when the user must reauthorize GitHub before GitHub-backed actions succeed. */
+export function needsGitHubReauth(state: GitHubOAuthState | null | undefined): boolean {
+  return state?.status === 'reauth_required';
+}
+
+/** sessionStorage key prefix for drafts that must survive the OAuth redirect. */
+const DRAFT_KEY_PREFIX = 'scion:github-oauth-draft:';
+
+/** Saves a JSON-serializable draft under scope so it can be restored after connecting GitHub. */
+export function saveGitHubOAuthDraft<T>(scope: string, draft: T): void {
+  try {
+    sessionStorage.setItem(DRAFT_KEY_PREFIX + scope, JSON.stringify(draft));
+  } catch {
+    // Storage may be full or disabled; the draft is best-effort.
+  }
+}
+
+/** Reads and clears a draft saved by saveGitHubOAuthDraft. Returns null when absent or invalid. */
+export function takeGitHubOAuthDraft<T>(scope: string): T | null {
+  try {
+    const key = DRAFT_KEY_PREFIX + scope;
+    const raw = sessionStorage.getItem(key);
+    sessionStorage.removeItem(key);
+    return raw === null ? null : (JSON.parse(raw) as T);
+  } catch {
+    return null;
+  }
+}
