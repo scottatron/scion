@@ -52,7 +52,7 @@ export class ScionPageProfileGitHub extends LitElement {
     }
     .card {
       border: 1px solid var(--scion-border, #d0d7de);
-      border-radius: 0.5rem;
+      border-radius: var(--scion-radius-md);
       padding: 1rem;
     }
     .reauth {
@@ -67,10 +67,10 @@ export class ScionPageProfileGitHub extends LitElement {
       display: inline-block;
       margin-top: 0.75rem;
       padding: 0.4rem 0.9rem;
-      border-radius: 0.375rem;
+      border-radius: var(--scion-radius-sm);
       border: 1px solid var(--scion-border, #d0d7de);
       background: var(--scion-primary, #0969da);
-      color: #fff;
+      color: var(--scion-primary-text);
       font: inherit;
       cursor: pointer;
       text-decoration: none;

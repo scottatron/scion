@@ -459,12 +459,7 @@ export class ScionPageHome extends LitElement {
     .github-card {
       border: 1px solid var(--scion-warning-border, #fcd34d);
       background: var(--scion-warning-bg, #fff8c5);
-      border-radius: 0.5rem;
-      padding: 0.75rem 1rem;
-      margin-bottom: 1rem;
-    }
-
-    .github-card p {
+      border-radius: var(--scion-radius-md);
       margin: 0.25rem 0;
     }
 

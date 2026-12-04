@@ -44,7 +44,7 @@ export const githubConnectGateStyles = css`
   .github-connect-gate {
     border: 1px solid var(--scion-warning-border, #fcd34d);
     background: var(--scion-warning-bg, #fff8c5);
-    border-radius: 0.5rem;
+    border-radius: var(--scion-radius-md);
     padding: 0.75rem 1rem;
     margin-bottom: 1rem;
   }
@@ -53,10 +53,10 @@ export const githubConnectGateStyles = css`
   }
   .github-connect-gate-button {
     padding: 0.35rem 0.8rem;
-    border-radius: 0.375rem;
+    border-radius: var(--scion-radius-sm);
     border: 1px solid var(--scion-border, #d0d7de);
     background: var(--scion-primary, #0969da);
-    color: #fff;
+    color: var(--scion-primary-text);
     cursor: pointer;
     font: inherit;
   }
