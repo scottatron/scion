@@ -230,11 +230,17 @@ func TestEncryptionScan_ReferenceOnlyRowsNeverDecrypted(t *testing.T) {
 	assert.Zero(t, dec.calls, "no reference-only row reaches a decrypt")
 }
 
-// scanPageCountingStore counts ScanSecretPayloads calls and checks each limit.
+// scanPageCountingStore counts ScanSecretPayloads calls and checks each
+// limit. It also serves oauthRows (sorted by ID) as sealed user_github_oauth
+// token rows, recording the limit of every OAuth page in oauthLimits. It is
+// the file's single store.Store embed (see hack/check-hub-store-embeds.sh).
 type scanPageCountingStore struct {
 	store.Store
 	pages  int
 	limits []int
+
+	oauthRows   []store.SecretPayload
+	oauthLimits []int
 }
 
 func (s *scanPageCountingStore) ScanSecretPayloads(ctx context.Context, after string, limit int) ([]store.SecretPayload, error) {
@@ -641,19 +647,10 @@ func TestVerifyEncryption_StreamsOrderAndStopsOnSinkError(t *testing.T) {
 	assert.Equal(t, 2, calls, "scan must stop as soon as onFailure returns an error")
 }
 
-// oauthScanStore adds sealed user_github_oauth token rows to the payload
-// scan. It serves rows (sorted by ID) after the cursor, up to limit, and
-// records the limit of every page; everything else is the embedded store.
-type oauthScanStore struct {
-	store.Store
-	rows   []store.SecretPayload
-	limits []int
-}
-
-func (s *oauthScanStore) ScanUserGitHubOAuthPayloads(_ context.Context, after string, limit int) ([]store.SecretPayload, error) {
-	s.limits = append(s.limits, limit)
+func (s *scanPageCountingStore) ScanUserGitHubOAuthPayloads(_ context.Context, after string, limit int) ([]store.SecretPayload, error) {
+	s.oauthLimits = append(s.oauthLimits, limit)
 	var out []store.SecretPayload
-	for _, p := range s.rows {
+	for _, p := range s.oauthRows {
 		if p.ID > after && len(out) < limit {
 			out = append(out, p)
 		}
@@ -661,8 +658,8 @@ func (s *oauthScanStore) ScanUserGitHubOAuthPayloads(_ context.Context, after st
 	return out, nil
 }
 
-func (s *oauthScanStore) ReplaceUserGitHubOAuthCiphertext(context.Context, string, string, string, string) (bool, error) {
-	return false, errors.New("oauthScanStore: replace is not used by the scan tests")
+func (s *scanPageCountingStore) ReplaceUserGitHubOAuthCiphertext(context.Context, string, string, string, string) (bool, error) {
+	return false, errors.New("scanPageCountingStore: replace is not used by the scan tests")
 }
 
 // oauthTokenPayload is one sealed token column as the adapter yields it.
@@ -682,10 +679,7 @@ func tamperedV2(t *testing.T, c *secret.ValueCipher) string {
 	return secretenvelope.FormatV2Value("k1", raw)
 }
 
-const (
-	oauthTestUser  = "00000000-0000-4000-8000-000000000001"
-	oauthTestOther = "00000000-0000-4000-8000-000000000002"
-)
+const oauthTestUser = "00000000-0000-4000-8000-000000000001"
 
 // The OAuth access and refresh columns reach the audit by authenticating
 // key, and VerifyEncryption fails the refresh token sealed under a held
@@ -697,7 +691,7 @@ func TestOAuthTokens_AuditAndVerifyCountByKID(t *testing.T) {
 	sealedK1, err := c.Encrypt("scan-synthetic-oauth-access")
 	require.NoError(t, err)
 	sealedK2 := sealV2With(t, "k2", "k2", "k2", "scan-synthetic-oauth-refresh")
-	st := &oauthScanStore{Store: base, rows: []store.SecretPayload{
+	st := &scanPageCountingStore{Store: base, oauthRows: []store.SecretPayload{
 		oauthTokenPayload(oauthTestUser, "access", sealedK1),
 		oauthTokenPayload(oauthTestUser, "refresh", sealedK2),
 	}}
@@ -734,7 +728,7 @@ func TestOAuthTokens_UnreadableCiphertextFails(t *testing.T) {
 	c := scanRing(t)
 	base := encStore(t)
 	ksSeedPolicy(t, base, "k1")
-	st := &oauthScanStore{Store: base, rows: []store.SecretPayload{
+	st := &scanPageCountingStore{Store: base, oauthRows: []store.SecretPayload{
 		oauthTokenPayload(oauthTestUser, "access", sealV2With(t, "k2", "k1", "k1", "scan-synthetic-oauth-lie")),
 		oauthTokenPayload(oauthTestUser, "refresh", tamperedV2(t, c)),
 	}}
@@ -784,7 +778,7 @@ func TestOAuthTokens_PagesVisitEveryRowInOrder(t *testing.T) {
 			wantIDs = append(wantIDs, p.ID)
 		}
 	}
-	st := &oauthScanStore{Store: base, rows: rows}
+	st := &scanPageCountingStore{Store: base, oauthRows: rows}
 
 	var gotIDs []string
 	n, err := scanSecretPayloads(context.Background(), st, c, func(r ScanRow) error {
@@ -795,8 +789,8 @@ func TestOAuthTokens_PagesVisitEveryRowInOrder(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, len(rows), n)
 	assert.Equal(t, wantIDs, gotIDs, "every OAuth row is visited once, in ID order")
-	assert.Equal(t, 4, len(st.limits), "pages of 500, 500 and 2 rows, then the empty page that ends the scan")
-	for _, l := range st.limits {
+	assert.Equal(t, 4, len(st.oauthLimits), "pages of 500, 500 and 2 rows, then the empty page that ends the scan")
+	for _, l := range st.oauthLimits {
 		assert.Equal(t, store.MaxSecretPayloadScan, l)
 	}
 
