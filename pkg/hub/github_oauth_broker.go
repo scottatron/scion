@@ -579,15 +579,19 @@ func (s *Server) rotateLocked(ctx context.Context, cfg githubOAuthSettings, row 
 		if commitErr == nil {
 			// The CAS missed. A write whose acknowledgement was lost may
 			// still have landed; only an unpersisted grant is abandoned.
-			if s.rotationCommitted(ctx, row, guardStatus, g) {
+			if committed, known := s.rotationCommitted(ctx, row, guardStatus, g); committed {
 				return g, row.Generation + 1, nil
+			} else if !known {
+				return s.rotationOutcomeUnknown(row, g)
 			}
 			s.abandonRotatedGrant(base, cfg, row, guardStatus, g, "refresh_commit_conflict")
 			return nil, 0, ErrGitHubTokenUnavailable
 		}
 	}
-	if s.rotationCommitted(ctx, row, guardStatus, g) {
+	if committed, known := s.rotationCommitted(ctx, row, guardStatus, g); committed {
 		return g, row.Generation + 1, nil
+	} else if !known {
+		return s.rotationOutcomeUnknown(row, g)
 	}
 	slog.Error("github oauth refresh commit failed after exchange", "user_id", row.UserID, "attempts", len(githubOAuthCommitRetryDelays)+1)
 	oauthMetrics.inc(MetricGitHubOAuthRefreshFailure, "commit_failed")
@@ -623,14 +627,28 @@ func (s *Server) abandonRotatedGrant(ctx context.Context, cfg githubOAuthSetting
 
 // rotationCommitted reports whether the rotation commit for g actually landed
 // (a write whose acknowledgement was lost): the row is one generation ahead,
-// in the guarded status, and holds g's access token.
-func (s *Server) rotationCommitted(ctx context.Context, row *store.UserGitHubOAuth, guardStatus string, g *oauthGrant) bool {
+// in the guarded status, and holds g's access token. known is false when the
+// row could not be read, so the outcome is undecided.
+func (s *Server) rotationCommitted(ctx context.Context, row *store.UserGitHubOAuth, guardStatus string, g *oauthGrant) (committed, known bool) {
 	cur, err := s.githubOAuthStore().GetUserGitHubOAuth(ctx, row.UserID)
-	if err != nil || cur.Generation != row.Generation+1 || cur.Status != guardStatus || cur.AccessTokenEnc == "" {
-		return false
+	if err != nil {
+		return false, false
+	}
+	if cur.Generation != row.Generation+1 || cur.Status != guardStatus || cur.AccessTokenEnc == "" {
+		return false, true
 	}
 	access, err := s.cipher.Decrypt(cur.AccessTokenEnc)
-	return err == nil && access == g.Access
+	return err == nil && access == g.Access, true
+}
+
+// rotationOutcomeUnknown fails closed without revoking or marking reauth: the
+// commit may have landed, so the new token must stay valid. The next call
+// re-reads the row and converges.
+func (s *Server) rotationOutcomeUnknown(row *store.UserGitHubOAuth, g *oauthGrant) (*oauthGrant, int64, error) {
+	slog.Error("github oauth refresh commit outcome unknown; not revoking", "user_id", row.UserID)
+	oauthMetrics.inc(MetricGitHubOAuthRefreshFailure, "commit_unknown")
+	*g = oauthGrant{}
+	return nil, 0, ErrGitHubTokenUnavailable
 }
 
 // disconnectGitHubOAuth implements contract §3.6. A nil error means the row

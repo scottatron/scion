@@ -407,6 +407,12 @@ func (s *Server) githubCreatorRepoAccess(ctx context.Context, project *store.Pro
 		}
 	}
 
+	if creatorToken == "" {
+		// A non-rotating peek found only an expired ghu_: unverified, never a
+		// GitHub check or a cached denial.
+		return githubapp.RepoAccess{}, fmt.Errorf("%w: creator GitHub access token needs refresh", errGitHubAssociationCheckFailed)
+	}
+
 	apiBase := s.githubAppAPIBase()
 	key := githubAccessCacheKey(project.ID, installationID, apiBase, owner, repo, project.CreatedBy, creatorToken)
 	if access, denied, ok := s.githubAccessCache.get(key); ok {
@@ -1250,7 +1256,7 @@ func (s *Server) evaluateGitHubAssociationCached(
 	}
 
 	key := githubAccessCacheKey(project.ID, instID, s.githubAppAPIBase(), owner, repo, project.CreatedBy, creatorToken)
-	if access, denied, cached := s.githubAccessCache.get(key); cached {
+	if access, denied, cached := s.githubAccessCache.get(key); creatorToken != "" && cached {
 		if denied || (!access.Push && !access.Pull) {
 			eval.Verified = true
 			eval.ErrorCode = githubAppErrAssociationUnauthorized

@@ -296,8 +296,9 @@ func TestUserGitHubAccessTokenPeek_NeverRotates(t *testing.T) {
 	assert.Equal(t, before.Generation, e.row().Generation)
 
 	setAccessExpiry(t, e, time.Now().Add(-time.Minute))
-	_, ok = e.srv.userGitHubAccessTokenPeek(context.Background(), e.user.ID)
-	assert.False(t, ok, "expired token is not returned")
+	tok, ok = e.srv.userGitHubAccessTokenPeek(context.Background(), e.user.ID)
+	assert.True(t, ok, "valid refresh token still counts as identity")
+	assert.Empty(t, tok, "expired token is not returned")
 	assert.Equal(t, 0, e.gh.refreshes)
 }
 
@@ -436,4 +437,38 @@ func TestUserGitHubAccessToken_LostCommitAckReconciles(t *testing.T) {
 	assert.Equal(t, before.Generation+1, after.Generation)
 	assert.Equal(t, store.GitHubOAuthStatusConnected, after.Status)
 	assert.Empty(t, e.gh.revoked)
+}
+
+// An expired ghu_ with a valid ghr_ is unverified for the read model: never a
+// GitHub check, never a cached denial, and trigger authoring still accepts.
+func TestGitHubAssociation_ExpiredGHUValidGHRIsUnverifiedNotDenied(t *testing.T) {
+	srv, st := testServer(t)
+	jackID := tid("jack")
+	gh := newFakeGitHubForAssoc(t)
+	configureFakeGitHubApp(t, srv, gh)
+	createAssocInstallation(t, st, 5608, "acme", "acme/widgets")
+	seedConnectedGHU(t, srv, st, jackID, "ghu_jack")
+	row, err := srv.githubOAuthStore().GetUserGitHubOAuth(context.Background(), jackID)
+	require.NoError(t, err)
+	ok, err := srv.githubOAuthStore().UpdateUserGitHubOAuth(context.Background(), jackID, store.UserGitHubOAuthCond{Generation: row.Generation},
+		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{AccessEnc: row.AccessTokenEnc, RefreshEnc: row.RefreshTokenEnc,
+			AccessExpiresAt: time.Now().Add(-time.Minute), RefreshExpiresAt: time.Now().Add(24 * time.Hour)}})
+	require.NoError(t, err)
+	require.True(t, ok)
+	p := createAssocProject(t, st, "assoc-expired-ghu", gh.remote("acme", "widgets"), jackID, ptrInt64(5608))
+
+	tok, has, err := srv.peekCreatorGitHubToken(context.Background(), p)
+	require.NoError(t, err)
+	assert.True(t, has)
+	assert.Empty(t, tok)
+
+	_, err = srv.authorizeGitHubAppAssociation(withNoBrokerRotation(context.Background()), p, 5608)
+	require.ErrorIs(t, err, errGitHubAssociationCheckFailed)
+	require.NotErrorIs(t, err, errGitHubAssociationUnauthorized)
+	repoCalls, _ := gh.counts()
+	assert.Equal(t, 0, repoCalls)
+
+	authorized, err := srv.hasAuthorizedGitHubAssociationCached(context.Background(), p)
+	require.NoError(t, err)
+	assert.True(t, authorized)
 }
