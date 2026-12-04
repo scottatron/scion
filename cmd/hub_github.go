@@ -37,9 +37,8 @@ var (
 
 var hubGitHubCmd = &cobra.Command{
 	Use:   "github",
-	Short: "Manage your GitHub account connection (user OAuth)",
-	Long: `Connect, inspect and disconnect the GitHub account the Hub uses to run
-agents with --github-token-preference=user (commits and PRs attributed to you).`,
+	Short: "Manage your GitHub account connection",
+	Long:  `Connect, inspect and disconnect your GitHub account with the Hub.`,
 }
 
 var hubGitHubStatusCmd = &cobra.Command{
