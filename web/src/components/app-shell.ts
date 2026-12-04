@@ -31,6 +31,12 @@ import './shared/header.js';
 import type { User } from '../shared/types.js';
 import type { AccessDeniedDetail } from '../client/api.js';
 import { showAccessDeniedToast } from '../utils/access-denied.js';
+import {
+  GITHUB_OAUTH_CHANGED_EVENT,
+  needsGitHubReauth,
+  refreshGitHubOAuthState,
+  type GitHubOAuthState,
+} from '../client/github-oauth.js';
 import { performLogout } from '../utils/auth.js';
 import { setDocumentTitle, PAGE_TITLE_EVENT } from '../client/page-title.js';
 import type { PageTitleDetail } from '../client/page-title.js';
@@ -137,6 +143,9 @@ export class ScionApp extends LitElement {
   @state()
   private _viewAsMemberBanner: ViewAsMemberBannerModule | null = viewAsMemberBannerModule;
 
+  @state()
+  private _githubReauthRequired = false;
+
   /** Bound listener references for cleanup */
   private _accessDeniedHandler = this.handleAccessDenied.bind(this);
   private _pageTitleHandler = this.handlePageTitle.bind(this);
@@ -214,6 +223,13 @@ export class ScionApp extends LitElement {
     }
 
     /* Main content area */
+    .github-reauth-banner {
+      padding: 0.5rem 1rem;
+      background: var(--scion-warning-bg, #fff8c5);
+      border-bottom: 1px solid var(--scion-border, #d0d7de);
+      font-size: 0.875rem;
+    }
+
     .main {
       flex: 1;
       display: flex;
@@ -299,6 +315,7 @@ export class ScionApp extends LitElement {
     enterAppFrame();
     window.addEventListener('scion:access-denied', this._accessDeniedHandler as EventListener);
     this.addEventListener(PAGE_TITLE_EVENT, this._pageTitleHandler as EventListener);
+    window.addEventListener(GITHUB_OAUTH_CHANGED_EVENT, this.onGitHubOAuthChanged);
     this.updateDocumentTitle();
     try {
       this._sidebarCollapsed = localStorage.getItem('scion-sidebar-collapsed') === 'true';
@@ -312,9 +329,13 @@ export class ScionApp extends LitElement {
     exitAppFrame();
     window.removeEventListener('scion:access-denied', this._accessDeniedHandler as EventListener);
     this.removeEventListener(PAGE_TITLE_EVENT, this._pageTitleHandler as EventListener);
+    window.removeEventListener(GITHUB_OAUTH_CHANGED_EVENT, this.onGitHubOAuthChanged);
   }
 
   override updated(changedProperties: Map<string, unknown>): void {
+    if (changedProperties.has('user') && this.user) {
+      void this.loadGitHubOAuthState();
+    }
     if (changedProperties.has('currentPath')) {
       this.updateDocumentTitle();
       // Retry a status fetch that failed earlier; a no-op once it is known.
@@ -328,6 +349,21 @@ export class ScionApp extends LitElement {
         .catch((err: unknown) => {
           console.error('Failed to load View as member banner:', err);
         });
+    }
+  }
+
+  private onGitHubOAuthChanged = (event: Event): void => {
+    const detail = (event as CustomEvent<GitHubOAuthState>).detail;
+    this._githubReauthRequired = needsGitHubReauth(detail);
+  };
+
+  private async loadGitHubOAuthState(): Promise<void> {
+    try {
+      const state = await refreshGitHubOAuthState();
+      this._githubReauthRequired = needsGitHubReauth(state);
+    } catch {
+      // The banner is advisory; a failed status fetch hides it rather than blocking the shell.
+      this._githubReauthRequired = false;
     }
   }
 
@@ -401,6 +437,12 @@ export class ScionApp extends LitElement {
               >${this._viewAsMemberBanner.renderViewAsMemberBanner(this.user)}`
           : nothing}
         ${renderTestIdentityChip(this.user)}
+        ${this._githubReauthRequired
+          ? html`<div class="github-reauth-banner" role="status">
+              GitHub access needs to be reconnected.
+              <a href="/profile/github">Reconnect GitHub</a>
+            </div>`
+          : nothing}
         <scion-header
           .user=${this.user}
           .currentPath=${this.currentPath}

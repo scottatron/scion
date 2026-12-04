@@ -18,8 +18,9 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const apiFetchMock = vi.fn();
 vi.mock('./api.js', () => ({
-  apiFetch: (...args: unknown[]) => apiFetchMock(...args),
-  parseApiError: async (_res: Response, fallback: string) => ({ code: 'x', message: fallback }),
+  apiFetch: (...args: unknown[]): unknown => apiFetchMock(...args),
+  parseApiError: (_res: Response, fallback: string): Promise<{ code: string; message: string }> =>
+    Promise.resolve({ code: 'x', message: fallback }),
 }));
 
 import {
@@ -33,7 +34,7 @@ import {
 } from './github-oauth.js';
 
 function jsonResponse(body: unknown, ok = true): Response {
-  return { ok, json: async () => body } as unknown as Response;
+  return { ok, json: () => Promise.resolve(body) } as unknown as Response;
 }
 
 describe('github-oauth state', () => {
@@ -43,7 +44,12 @@ describe('github-oauth state', () => {
 
   it('normalizes the status response and fetches the status endpoint', async () => {
     apiFetchMock.mockResolvedValue(
-      jsonResponse({ configured: true, status: 'reauth_required', connected: true, github_login: 'octo' })
+      jsonResponse({
+        configured: true,
+        status: 'reauth_required',
+        connected: true,
+        github_login: 'octo',
+      })
     );
     const state = await refreshGitHubOAuthState();
     expect(apiFetchMock).toHaveBeenCalledWith(GITHUB_OAUTH_STATUS_PATH);
@@ -54,8 +60,22 @@ describe('github-oauth state', () => {
   });
 
   it('treats only a connected status as usable', () => {
-    expect(isGitHubConnected({ configured: true, experimentDisabled: false, status: 'connected', connected: true })).toBe(true);
-    expect(isGitHubConnected({ configured: true, experimentDisabled: false, status: 'unconnected', connected: false })).toBe(false);
+    expect(
+      isGitHubConnected({
+        configured: true,
+        experimentDisabled: false,
+        status: 'connected',
+        connected: true,
+      })
+    ).toBe(true);
+    expect(
+      isGitHubConnected({
+        configured: true,
+        experimentDisabled: false,
+        status: 'unconnected',
+        connected: false,
+      })
+    ).toBe(false);
     expect(isGitHubConnected(null)).toBe(false);
   });
 

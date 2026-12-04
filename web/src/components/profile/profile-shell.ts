@@ -55,6 +55,7 @@ const PROFILE_TITLES: Record<string, string> = {
   '/profile/tokens': 'Access Tokens',
   '/profile/skills': 'Skills',
   '/profile/templates': 'Templates',
+  '/profile/github': 'GitHub',
   '/profile/telegram': 'Telegram',
   '/profile/teams': 'Microsoft Teams',
   '/profile/discord': 'Discord',

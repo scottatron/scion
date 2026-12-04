@@ -716,6 +716,11 @@ const ROUTES: RouteConfig[] = [
     load: () => import('../components/pages/profile-tokens.js'),
   },
   {
+    pattern: /^\/profile\/github$/,
+    tag: 'scion-page-profile-github',
+    load: () => import('../components/pages/profile-github.js'),
+  },
+  {
     pattern: /^\/profile\/telegram$/,
     tag: 'scion-page-profile-telegram',
     load: () => import('../components/pages/profile-telegram.js'),
@@ -925,6 +930,7 @@ const PROFILE_ROUTES = new Set([
   'scion-page-profile-budgets',
   'scion-page-profile-tokens',
   'scion-page-profile-telegram',
+  'scion-page-profile-github',
   'scion-page-profile-teams',
   'scion-page-profile-discord',
   'scion-page-profile-slack',

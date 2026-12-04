@@ -38,10 +38,10 @@ export interface GitHubOAuthState {
   experimentDisabled: boolean;
   status: GitHubOAuthStatusValue;
   connected: boolean;
-  githubLogin?: string;
-  displayName?: string;
-  noreplyEmail?: string;
-  statusReason?: string;
+  githubLogin?: string | undefined;
+  displayName?: string | undefined;
+  noreplyEmail?: string | undefined;
+  statusReason?: string | undefined;
 }
 
 interface RawGitHubOAuthStatus {
@@ -87,7 +87,7 @@ export function getCachedGitHubOAuthState(): GitHubOAuthState | null {
 /** Fetches the caller's connection state, de-duplicating concurrent calls. */
 export async function refreshGitHubOAuthState(): Promise<GitHubOAuthState> {
   if (inflight) return inflight;
-  inflight = (async () => {
+  inflight = (async (): Promise<GitHubOAuthState> => {
     const res = await apiFetch(GITHUB_OAUTH_STATUS_PATH);
     if (!res.ok) {
       const info = await parseApiError(res, 'Could not load GitHub connection status');
