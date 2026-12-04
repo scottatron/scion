@@ -203,14 +203,15 @@ export class ScionPageAgentCreate extends LitElement {
   @state()
   private githubOAuth: GitHubOAuthState | null = getCachedGitHubOAuthState();
 
+  /** A failed GitHub connect callback, kept apart from `error` so form loads don't clear it. */
+  @state()
+  private githubCallbackError: string | null = null;
+
+  private pendingGitHubDraft: Record<string, unknown> | null = null;
+
   private onGitHubOAuthChanged = (event: Event): void => {
     this.githubOAuth = (event as CustomEvent<GitHubOAuthState>).detail;
   };
-
-  /** Form state kept across the GitHub connect redirect. */
-  private draftSnapshot(): Record<string, unknown> {
-    return { name: this.name, projectId: this.projectId, harness: this.harness, task: this.task };
-  }
 
   /** The GitHub gate applies when the selected project's git remote is on github.com. */
   private githubGateActive(): boolean {
@@ -229,14 +230,45 @@ export class ScionPageAgentCreate extends LitElement {
     }
   }
 
-  /** Restores the form draft saved before the GitHub connect redirect, then clears it. */
-  private restoreGitHubDraft(): void {
-    const draft = takeGitHubOAuthDraft<Record<string, unknown>>('agent-create');
-    if (!draft) return;
-    if (typeof draft.name === 'string') this.name = draft.name;
-    if (typeof draft.projectId === 'string') this.projectId = draft.projectId;
-    if (typeof draft.harness === 'string') this.harness = draft.harness;
-    if (typeof draft.task === 'string') this.task = draft.task;
+  /** Reads the draft saved before the GitHub connect redirect. It is applied after the form defaults load. */
+  private takeGitHubDraft(): void {
+    this.pendingGitHubDraft = takeGitHubOAuthDraft<Record<string, unknown>>('agent-create');
+    // The project must be known before the defaults pick the template and broker lists.
+    if (typeof this.pendingGitHubDraft?.projectId === 'string' && !this.projectId) {
+      this.projectId = this.pendingGitHubDraft.projectId;
+    }
+  }
+
+  /** Applies the saved non-secret fields after the async defaults, so the draft wins over them. */
+  private applyGitHubDraft(): void {
+    const d = this.pendingGitHubDraft;
+    this.pendingGitHubDraft = null;
+    if (!d) return;
+    if (typeof d.name === 'string') this.name = d.name;
+    if (typeof d.task === 'string') this.task = d.task;
+    if (typeof d.templateId === 'string') this.templateId = d.templateId;
+    if (typeof d.harness === 'string') this.harness = d.harness;
+    if (typeof d.customHarness === 'string') this.customHarness = d.customHarness;
+    if (typeof d.brokerId === 'string') this.brokerId = d.brokerId;
+    if (typeof d.profile === 'string') this.profile = d.profile;
+    if (typeof d.notify === 'boolean') this.notify = d.notify;
+    if (typeof d.neverSuspend === 'boolean') this.neverSuspend = d.neverSuspend;
+  }
+
+  /** Form state kept across the GitHub connect redirect (no secrets). */
+  private draftSnapshot(): Record<string, unknown> {
+    return {
+      name: this.name,
+      task: this.task,
+      projectId: this.projectId,
+      templateId: this.templateId,
+      harness: this.harness,
+      customHarness: this.customHarness,
+      brokerId: this.brokerId,
+      profile: this.profile,
+      notify: this.notify,
+      neverSuspend: this.neverSuspend,
+    };
   }
 
   /** The project matching the URL-provided projectId, used for back-navigation */
@@ -493,9 +525,8 @@ export class ScionPageAgentCreate extends LitElement {
     if (typeof window !== 'undefined') {
       window.addEventListener(GITHUB_OAUTH_CHANGED_EVENT, this.onGitHubOAuthChanged);
     }
-    this.restoreGitHubDraft();
-    const callbackError = takeGitHubOAuthCallbackError();
-    if (callbackError) this.error = callbackError;
+    this.takeGitHubDraft();
+    this.githubCallbackError = takeGitHubOAuthCallbackError();
     void this.loadGitHubOAuth();
 
     if (typeof window !== 'undefined') {
@@ -670,6 +701,8 @@ export class ScionPageAgentCreate extends LitElement {
       if (this.projectId) {
         await this.loadHarnessConfigs();
       }
+
+      this.applyGitHubDraft();
     } catch (err) {
       console.error('Failed to load form data:', err);
       this.error = 'Failed to load form data. Please try again.';
@@ -1193,6 +1226,9 @@ export class ScionPageAgentCreate extends LitElement {
     return html`
       <scion-breadcrumb .crumbs=${crumbs}></scion-breadcrumb>
 
+      ${this.githubCallbackError
+        ? html`<div class="github-connect-gate" role="alert">${this.githubCallbackError}</div>`
+        : nothing}
       ${this.githubGateActive()
         ? renderGitHubConnectGate(
             () => startGitHubOAuthConnect('agent-create', this.draftSnapshot()),

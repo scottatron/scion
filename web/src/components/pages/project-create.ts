@@ -367,6 +367,10 @@ export class ScionPageProjectCreate extends LitElement {
   private draftSnapshot(): Record<string, unknown> {
     return {
       name: this.name,
+      slug: this.slug,
+      slugManuallyEdited: this.slugManuallyEdited,
+      startFrom: this.startFrom,
+      templateGitRemote: this.templateGitRemote,
       mode: this.mode,
       gitRemote: this.gitRemote,
       branch: this.branch,
@@ -374,12 +378,25 @@ export class ScionPageProjectCreate extends LitElement {
     };
   }
 
+  /**
+   * The workspace type and remote the submit will use: the selected template's
+   * (with its remote override) when a template is chosen, else the blank form's.
+   */
+  private effectiveWorkspace(): { mode: WorkspaceType; remote: string } {
+    const template = this.selectedTemplate;
+    if (!template) return { mode: this.mode, remote: this.gitRemote };
+    const mode = templateWorkspaceType(template);
+    const override = trimRemote(this.templateGitRemote);
+    return { mode, remote: mode === 'git' ? override || (template.gitRemote ?? '') : '' };
+  }
+
   /** The GitHub gate applies to git-backed projects whose remote is on github.com. */
   private githubGateActive(): boolean {
+    const { mode, remote } = this.effectiveWorkspace();
     return (
       githubConnectGateRequired(this.githubOAuth) &&
-      this.mode === 'git' &&
-      detectScmProvider(this.gitRemote)?.provider === 'github'
+      mode === 'git' &&
+      detectScmProvider(remote)?.provider === 'github'
     );
   }
 
@@ -468,6 +485,13 @@ export class ScionPageProjectCreate extends LitElement {
     const draft = takeGitHubOAuthDraft<Record<string, unknown>>('project-create');
     if (!draft) return;
     if (typeof draft.name === 'string') this.name = draft.name;
+    if (typeof draft.slug === 'string') this.slug = draft.slug;
+    if (typeof draft.slugManuallyEdited === 'boolean') {
+      this.slugManuallyEdited = draft.slugManuallyEdited;
+    }
+    if (typeof draft.startFrom === 'string') this.startFrom = draft.startFrom;
+    if (typeof draft.templateGitRemote === 'string')
+      this.templateGitRemote = draft.templateGitRemote;
     if (draft.mode === 'shared' || draft.mode === 'git') this.mode = draft.mode;
     if (typeof draft.gitRemote === 'string') this.gitRemote = draft.gitRemote;
     if (typeof draft.branch === 'string') this.branch = draft.branch;
