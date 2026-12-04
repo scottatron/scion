@@ -286,6 +286,18 @@ export function buildFixture() {
     '/api/v1/chat/unread-count': { status: 200, body: { conversations: 0, threads: 0, dms: 0 } },
     '/api/v1/messages?unread=true': { status: 200, body: { items: [] } },
     '/api/v1/notifications?acknowledged=false': { status: 200, body: [] },
+    // The shell's GitHub connection check. The fixture Hub has no GitHub OAuth
+    // configured, so the status reports unconfigured and the UI shows no card.
+    '/api/v1/github-oauth/status': {
+      status: 200,
+      body: {
+        configured: false,
+        experiment_disabled: true,
+        status: 'unconnected',
+        connected: false,
+        generation: 0,
+      },
+    },
     '/api/v1/projects?limit=1': {
       status: 200,
       body: { _capabilities: { actions: ['create'] }, projects: [PROJECT], totalCount: 1 },

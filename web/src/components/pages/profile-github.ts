@@ -59,10 +59,10 @@ export class ScionPageProfileGitHub extends LitElement {
       padding: 1rem;
     }
     .reauth {
-      color: var(--scion-warning, #9a6700);
+      color: var(--scion-warning-text, #92400e);
     }
     .error {
-      color: var(--scion-danger, #cf222e);
+      color: var(--scion-error-text, #b91c1c);
       margin-top: 0.75rem;
     }
     a.button,
