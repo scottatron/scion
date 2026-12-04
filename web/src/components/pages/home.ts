@@ -30,6 +30,15 @@ import '../shared/status-badge.js';
 import { stateManager } from '../../client/state.js';
 import type { AgentsChangedDetail } from '../../client/state.js';
 import { apiFetch } from '../../client/api.js';
+import {
+  getCachedGitHubOAuthState,
+  GITHUB_OAUTH_CHANGED_EVENT,
+  githubConnectGateRequired,
+  needsGitHubReauth,
+  refreshGitHubOAuthState,
+  type GitHubOAuthState,
+} from '../../client/github-oauth.js';
+import { fullPageUrl } from '../../client/navigation.js';
 import { loadAdminStatus } from '../../client/admin-status.js';
 import { AgentMemberIndex } from '../../client/agent-member-index.js';
 import { AgentSeedEpoch } from '../../client/agent-seed-epoch.js';
@@ -137,8 +146,35 @@ export class ScionPageHome extends LitElement {
   private boundOnAgentsResync = this.onAgentsResync.bind(this);
   private boundOnProjectsUpdated = this.onProjectsUpdated.bind(this);
 
+  @state()
+  private githubOAuth: GitHubOAuthState | null = getCachedGitHubOAuthState();
+
+  private onGitHubOAuthChanged = (event: Event): void => {
+    this.githubOAuth = (event as CustomEvent<GitHubOAuthState>).detail;
+  };
+
+  /** Prompts the user to connect or reconnect GitHub when the Hub has it configured. */
+  private renderGitHubCard(): TemplateResult | typeof nothing {
+    const oauth = this.githubOAuth;
+    if (!githubConnectGateRequired(oauth) && !needsGitHubReauth(oauth)) return nothing;
+    const reauth = needsGitHubReauth(oauth);
+    return html`
+      <div class="github-card" role="status">
+        <strong>${reauth ? 'Reconnect GitHub' : 'Connect GitHub'}</strong>
+        <p>
+          ${reauth
+            ? 'Your GitHub access expired or was revoked.'
+            : 'Connect your GitHub account to create projects and agents that use GitHub.'}
+        </p>
+        <a href=${fullPageUrl('/profile/github')}>Manage GitHub connection</a>
+      </div>
+    `;
+  }
+
   override connectedCallback(): void {
     super.connectedCallback();
+    window.addEventListener(GITHUB_OAUTH_CHANGED_EVENT, this.onGitHubOAuthChanged);
+    void refreshGitHubOAuthState().catch(() => undefined);
     stateManager.setScope({ type: 'dashboard' });
 
     // Subscribe before snapshot so no deltas are missed between read and listen
@@ -181,6 +217,7 @@ export class ScionPageHome extends LitElement {
 
   override disconnectedCallback(): void {
     super.disconnectedCallback();
+    window.removeEventListener(GITHUB_OAUTH_CHANGED_EVENT, this.onGitHubOAuthChanged);
     stateManager.removeEventListener('agents-updated', this.boundOnAgentsUpdated);
     stateManager.removeEventListener('agents-changed', this.boundOnAgentsChanged);
     stateManager.removeEventListener('agents-resync', this.boundOnAgentsResync);
@@ -414,6 +451,18 @@ export class ScionPageHome extends LitElement {
       margin: 0;
     }
 
+    .github-card {
+      border: 1px solid var(--scion-warning, #9a6700);
+      background: var(--scion-warning-bg, #fff8c5);
+      border-radius: 0.5rem;
+      padding: 0.75rem 1rem;
+      margin-bottom: 1rem;
+    }
+
+    .github-card p {
+      margin: 0.25rem 0;
+    }
+
     .stats {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
@@ -599,6 +648,8 @@ export class ScionPageHome extends LitElement {
         <h1>Welcome back, ${userName}!</h1>
         <p>Here's what's happening with your agents today.</p>
       </div>
+
+      ${this.renderGitHubCard()}
 
       <div class="stats">
         <div class="stat-card">
