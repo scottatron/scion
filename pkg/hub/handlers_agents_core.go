@@ -2872,9 +2872,16 @@ func (s *Server) createAgentInProject(
 		}
 	} else {
 		pref := req.GitHubToken
-		if parentGitHubTokenPref == DispatchAgentGitHubTokenUser {
+		callerIsAgent := GetAgentIdentityFromContext(ctx) != nil
+		switch {
+		case parentGitHubTokenPref == DispatchAgentGitHubTokenUser:
 			pref = DispatchAgentGitHubTokenUser
-		} else if pref == "" && s.githubUserDefaultEligible(ctx, resolveOriginUserID(agent), project) {
+		case callerIsAgent && pref == DispatchAgentGitHubTokenUser:
+			// A child may only be "user" when its parent is (contract §7.1).
+			writeError(w, http.StatusForbidden, ErrCodeForbidden,
+				"githubToken \"user\" requires a parent agent using per-user GitHub tokens", nil)
+			return
+		case !callerIsAgent && pref == "" && s.githubUserDefaultEligible(ctx, resolveOriginUserID(agent), project):
 			pref = DispatchAgentGitHubTokenUser
 		}
 		if pref == DispatchAgentGitHubTokenUser {

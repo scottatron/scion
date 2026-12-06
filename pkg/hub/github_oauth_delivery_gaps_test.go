@@ -190,7 +190,7 @@ func TestUserModeDispatch_UnconnectedAndReauthFailClosed(t *testing.T) {
 				require.ErrorIs(t, err, ErrGitHubReauthRequired)
 			}
 			a := newUserModeAgent(t, e, []string{e.user.ID})
-			d := &HTTPAgentDispatcher{userGitHubTokens: e.srv.EnsureFreshUserGitHubToken}
+			d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken}
 			req := &CredentialInjectionRequest{
 				Agent:     a,
 				Operation: "start",
@@ -210,6 +210,11 @@ func TestUserModeDispatch_UnconnectedAndReauthFailClosed(t *testing.T) {
 
 func TestUserModeCreate_UnconnectedIs409(t *testing.T) {
 	e := newGHOAuthEnv(t)
+	u, err := e.st.GetUser(context.Background(), e.user.ID)
+	require.NoError(t, err)
+	u.Role = store.UserRoleAdmin
+	require.NoError(t, e.st.UpdateUser(context.Background(), u))
+	e.user = u
 	p := &store.Project{ID: api.NewUUID(), Name: "um-create", Slug: "um-create-" + api.NewUUID()[:8]}
 	require.NoError(t, e.st.CreateProject(context.Background(), p))
 	grantProjectAccessOnly(t, e.st, e.user.ID, p.ID)
@@ -233,4 +238,46 @@ func postAsUser(t *testing.T, e *ghOAuthEnv, method, path string, body any) *htt
 	rec := httptest.NewRecorder()
 	e.srv.Handler().ServeHTTP(rec, req)
 	return rec
+}
+
+func TestUserModeDispatch_LineageAndActiveOriginChecked(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken}
+	inject := func(a *store.Agent) (map[string]string, error) {
+		req := &CredentialInjectionRequest{Agent: a, Operation: "start", ResolvedEnv: map[string]string{}}
+		_, err := githubCredentialInjector{}.Inject(context.Background(), d, req)
+		return req.ResolvedEnv, err
+	}
+
+	parent := newUserModeAgent(t, e, []string{e.user.ID})
+	child := newUserModeAgent(t, e, []string{e.user.ID, parent.ID})
+	env, err := inject(child)
+	require.NoError(t, err)
+	assert.Equal(t, "ghu_1", env["GITHUB_TOKEN"])
+
+	legacy := newAgentWithPref(t, e, "", []string{e.user.ID})
+	bad := newUserModeAgent(t, e, []string{e.user.ID, legacy.ID})
+	env, err = inject(bad)
+	require.Error(t, err)
+	assert.NotContains(t, env, "GITHUB_TOKEN")
+
+	u, err := e.st.GetUser(context.Background(), e.user.ID)
+	require.NoError(t, err)
+	u.Status = store.UserStatusSuspended
+	require.NoError(t, e.st.UpdateUser(context.Background(), u))
+	env, err = inject(parent)
+	require.Error(t, err)
+	assert.NotContains(t, env, "GITHUB_TOKEN")
+}
+
+func TestUserModeCreate_ChildOfNonUserParentCannotBecomeUser(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	parent := newAgentWithPref(t, e, "", []string{e.user.ID})
+	tok := e.srv.generateRecordedAgentToken(t, parent.ID, parent.ProjectID, []AgentTokenScope{ScopeAgentCreate}, []string{e.user.ID})
+	rec := doRequestWithAgentToken(t, e.srv, http.MethodPost, "/api/v1/agents",
+		map[string]any{"name": "kid", "projectId": parent.ProjectID, "githubToken": "user"}, tok)
+	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
+	assert.NotContains(t, rec.Body.String(), "ghu_")
 }

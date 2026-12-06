@@ -102,7 +102,7 @@ func TestUserModeDispatch_InjectsBrokerTokenStripsDoorsFailsClosed(t *testing.T)
 	e := newGHOAuthEnv(t)
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
 	a := newUserModeAgent(t, e, []string{e.user.ID})
-	d := &HTTPAgentDispatcher{userGitHubTokens: e.srv.EnsureFreshUserGitHubToken}
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken}
 
 	env := map[string]string{"GITHUB_TOKEN": "ghp_pat", "GH_TOKEN": "x", "COPILOT_GITHUB_TOKEN": "y", "KEEP": "1"}
 	cls := map[string]api.EnvKind{}
