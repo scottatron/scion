@@ -50,6 +50,15 @@ func (githubCredentialInjector) Inject(
 	if d == nil || req == nil {
 		return source.CredentialInjectionResult{}, nil
 	}
+	if usesUserOAuthGitHubToken(req.Agent) && !isShellAgent(req.Agent) {
+		secrets, asNeeded, err := d.deliverUserGitHubToken(
+			ctx, req.Agent, req.ResolvedEnv, &req.EnvClassifications,
+			req.ResolvedSecrets, req.AvailableAsNeededKeys, req.Operation,
+		)
+		req.ResolvedSecrets = secrets
+		req.AvailableAsNeededKeys = asNeeded
+		return source.CredentialInjectionResult{}, err
+	}
 	filteredSecrets, filteredAsNeeded, ownAppToken := d.deliverGitHubToken(
 		ctx,
 		req.Agent,
@@ -626,6 +635,15 @@ func (d *HTTPAgentDispatcher) deliverGitHubToken(
 	// project GitHub App credentials or SCION_GITHUB_* / SCION_USER_GITHUB_TOKEN
 	// stamping (ptone/scion#8812 §14).
 	if isShellAgent(agent) {
+		return resolvedSecrets, asNeededKeys, ""
+	}
+
+	// "user" agents get their token only from deliverUserGitHubToken; never
+	// mint or pass through anything else here.
+	if usesUserOAuthGitHubToken(agent) {
+		resolvedSecrets, asNeededKeys = stripUserOAuthBlockedMaterial(
+			resolvedEnv, envClassifications, resolvedSecrets, asNeededKeys,
+		)
 		return resolvedSecrets, asNeededKeys, ""
 	}
 
