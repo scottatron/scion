@@ -654,6 +654,14 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 	}
 	if parentUsesInst {
 		effectiveGitHubToken = DispatchAgentGitHubTokenInstallation
+	} else {
+		parentUsesUser, uerr := s.parentAgentUsesUserGitHubToken(ctx, hc.Authority)
+		if uerr != nil {
+			return nil, fmt.Errorf("%w: %s: %w", errAgentCreatorUnreadable, hc.Authority.PrincipalID, uerr)
+		}
+		if parentUsesUser {
+			effectiveGitHubToken = DispatchAgentGitHubTokenUser
+		}
 	}
 	if hc.resolvedRole.roleLadder != "" {
 		if effectiveGitHubToken == DispatchAgentGitHubTokenInstallation && hc.resolvedRole.roleLadder != roleLadderInstallation {
