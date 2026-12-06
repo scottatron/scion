@@ -2008,26 +2008,6 @@ func (e *GitHubRefreshError) IsCutoff() bool {
 		(e.Code == ErrCodeGitHubAuthDisconnected || e.Code == ErrCodeGitHubReauthRequired)
 }
 
-// parseRetryAfter reads a Retry-After header in seconds or HTTP-date form.
-func parseRetryAfter(v string) time.Duration {
-	v = strings.TrimSpace(v)
-	if v == "" {
-		return 0
-	}
-	if n, err := strconv.Atoi(v); err == nil {
-		if n < 0 {
-			return 0
-		}
-		return time.Duration(n) * time.Second
-	}
-	if t, err := http.ParseTime(v); err == nil {
-		if d := time.Until(t); d > 0 {
-			return d
-		}
-	}
-	return 0
-}
-
 // RefreshGitHubTokenFull is RefreshGitHubToken returning the whole reply. It
 // posts via c.do directly and never feeds the status-write gate, so a
 // GitHub-auth 401 cannot pause status heartbeats. Non-200 replies return a
@@ -2102,6 +2082,26 @@ type GitHubTokenRefreshConfig struct {
 	OnRefreshed func(newToken string, newExpiry time.Time)
 	// OnError is called when a refresh attempt fails.
 	OnError func(error)
+
+	// Syncer carries the local token generation shared with the heartbeat
+	// loop (wire Syncer.ObserveGeneration into HeartbeatConfig). Optional.
+	Syncer *GitHubTokenSyncer
+	// WaitForKick starts the loop idle (ignoring RefreshAt) until the syncer
+	// observes a newer generation, for an agent started without a token.
+	WaitForKick bool
+	// GitconfigPath is the git config that receives the user's git identity.
+	// Default: $HOME/.gitconfig.
+	GitconfigPath string
+	// Rotator is called after a user-driven token change (generation bump or
+	// reconnect) so the harness can pick up the new token. Optional.
+	Rotator HarnessRotator
+	// PaneStopper stops the harness pane when GitHub access is cut off.
+	PaneStopper PaneStopper
+	// ReportActivity reports github_auth_required on cutoff and clears it
+	// (empty activity) on recovery. Optional.
+	ReportActivity ActivityReporter
+	// OnCutoff is called after the token has been removed on cutoff. Optional.
+	OnCutoff func()
 }
 
 // DefaultGitHubTokenRefreshTimeout is the default timeout for GitHub token refresh requests.
@@ -2120,73 +2120,14 @@ func (c *Client) StartGitHubTokenRefresh(ctx context.Context, config *GitHubToke
 		timeout = config.Timeout
 	}
 
+	syncer := config.Syncer
+	if syncer == nil {
+		syncer = NewGitHubTokenSyncer()
+	}
+
 	go func() {
 		defer close(done)
-
-		refreshAt := config.RefreshAt
-		for {
-			now := time.Now()
-			delay := refreshAt.Sub(now)
-			if delay <= 0 {
-				delay = 0
-			}
-
-			timer := time.NewTimer(delay)
-
-			select {
-			case <-ctx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
-			}
-
-			refreshCtx, cancel := context.WithTimeout(ctx, timeout)
-			newToken, newExpiry, err := c.RefreshGitHubToken(refreshCtx)
-			cancel()
-
-			if err != nil {
-				if config != nil && config.OnError != nil {
-					config.OnError(err)
-				}
-				// Retry in 30 seconds
-				refreshAt = time.Now().Add(30 * time.Second)
-				continue
-			}
-
-			// Write the fresh token and expiry to the token file. Ownership
-			// is applied by WriteGitHubTokenFile/WriteGitHubTokenExpiry
-			// themselves (fchown on the open fd, before the rename) rather
-			// than by a separate path-based os.Chown call afterwards.
-			if config.TokenPath != "" {
-				if writeErr := WriteGitHubTokenFile(config.TokenPath, newToken, config.ChownUID, config.ChownGID); writeErr != nil {
-					if config.OnError != nil {
-						config.OnError(fmt.Errorf("failed to write GitHub token file: %w", writeErr))
-					}
-				} else {
-					// Write the companion expiry file so the credential helper
-					// (a separate process) can detect stale tokens.
-					if expiryErr := WriteGitHubTokenExpiry(config.TokenPath, newExpiry, config.ChownUID, config.ChownGID); expiryErr != nil {
-						if config.OnError != nil {
-							config.OnError(fmt.Errorf("failed to write GitHub token expiry file: %w", expiryErr))
-						}
-					}
-				}
-			}
-
-			// Update GITHUB_TOKEN env var in-process
-			_ = os.Setenv("GITHUB_TOKEN", newToken)
-
-			if config != nil && config.OnRefreshed != nil {
-				config.OnRefreshed(newToken, newExpiry)
-			}
-
-			// Schedule next refresh: 10 minutes before expiry (tokens last 1 hour)
-			refreshAt = newExpiry.Add(-10 * time.Minute)
-			if refreshAt.Before(time.Now()) {
-				// Token duration is very short; refresh in 1 minute
-				refreshAt = time.Now().Add(1 * time.Minute)
-			}
-		}
+		c.runGitHubTokenRefresh(ctx, config, syncer, timeout)
 	}()
 
 	return done
