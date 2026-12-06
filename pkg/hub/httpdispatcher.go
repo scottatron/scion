@@ -238,6 +238,10 @@ type HTTPAgentDispatcher struct {
 	secretBackend     secret.SecretBackend
 	authzService      *AuthzService        // Optional authz service for progeny secret verification
 	githubAppMinter   GitHubAppTokenMinter // Optional GitHub App token minter
+	// userGitHubTokens resolves a fresh per-user ghu_ token for agents with
+	// GitHubTokenPreference "user" (Server.EnsureFreshUserGitHubToken); nil
+	// fails such dispatches closed.
+	userGitHubTokens func(ctx context.Context, userID string) (*UserGitHubToken, error)
 	hubEndpoint       string               // Hub endpoint URL for agents to call back
 	agentEndpoint     string               // Optional override of hubEndpoint for SCION_HUB_ENDPOINT only
 	hubName           string               // Hub display name for agent log labeling
@@ -1523,6 +1527,9 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 		InlineConfig:          req.InlineConfig,
 	}
 	injRes := d.runCredentialInjectors(ctx, &injReq)
+	if err := injRes.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w", callerName, err)
+	}
 	req.ResolvedEnv = injReq.ResolvedEnv
 	req.EnvClassifications = injReq.EnvClassifications
 	req.ResolvedSecrets = injReq.ResolvedSecrets
@@ -4276,6 +4283,9 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		ResolvedSecrets:    resolvedSecrets,
 	}
 	injRes := d.runCredentialInjectors(ctx, &injReq)
+	if err := injRes.Err(); err != nil {
+		return startEnvResult{}, fmt.Errorf("%s: %w", caller, err)
+	}
 	resolvedEnv = injReq.ResolvedEnv
 	envClassifications = injReq.EnvClassifications
 	resolvedSecrets = injReq.ResolvedSecrets

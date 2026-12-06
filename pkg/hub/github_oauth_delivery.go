@@ -1,0 +1,190 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package hub
+
+import (
+	"context"
+	"errors"
+	"strconv"
+	"time"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// ErrCodeGitHubAuthRequired is the error code of a launch/start/create that
+// needs a connected GitHub account (contract §7.3).
+const ErrCodeGitHubAuthRequired = "github_auth_required"
+
+const githubOAuthConnectURL = "/api/v1/github-oauth/authorize"
+
+// githubAuthRequiredError reports that a "user" GitHub token agent cannot be
+// created or started because its origin user has no usable GitHub grant. It
+// aborts the dispatch (dispatchFatalError); no ghs_ or PAT is substituted.
+type githubAuthRequiredError struct {
+	Status string // "unconnected" | "reauth_required"
+}
+
+func (e *githubAuthRequiredError) Error() string {
+	return "github_auth_required: connect GitHub to continue (" + e.Status + ")"
+}
+
+// FailsDispatch marks the error as aborting the dispatch.
+func (e *githubAuthRequiredError) FailsDispatch() {}
+
+// Details is the 409 response details.
+func (e *githubAuthRequiredError) Details() map[string]interface{} {
+	return map[string]interface{}{"status": e.Status, "connect_url": githubOAuthConnectURL}
+}
+
+// githubUserTokenUnavailableError is a transient/config failure to obtain a
+// user token for dispatch. The dispatch fails closed.
+type githubUserTokenUnavailableError struct{ cause error }
+
+func (e *githubUserTokenUnavailableError) Error() string {
+	return "github user token unavailable: " + e.cause.Error()
+}
+func (e *githubUserTokenUnavailableError) Unwrap() error { return e.cause }
+func (e *githubUserTokenUnavailableError) FailsDispatch() {}
+
+// githubAuthRequiredFromBrokerErr maps a broker error to the 409 error for
+// disconnected/reauth cases, or nil.
+func githubAuthRequiredFromBrokerErr(err error) *githubAuthRequiredError {
+	switch {
+	case errors.Is(err, ErrGitHubReauthRequired):
+		return &githubAuthRequiredError{Status: store.GitHubOAuthStatusReauthRequired}
+	case errors.Is(err, ErrGitHubDisconnected):
+		return &githubAuthRequiredError{Status: "unconnected"}
+	}
+	return nil
+}
+
+// stripUserOAuthBlockedMaterial drops every GitHub token door key from the
+// dispatch payload for a "user" agent so only the broker token can supply
+// GITHUB_TOKEN. It is the user-mode counterpart of
+// stripNonInstallationGitHubMaterial with the wider key set (contract §4).
+func stripUserOAuthBlockedMaterial(
+	resolvedEnv map[string]string,
+	envClassifications *map[string]api.EnvKind,
+	resolvedSecrets []ResolvedSecret,
+	asNeededKeys []string,
+) ([]ResolvedSecret, []string) {
+	for k := range resolvedEnv {
+		if isBlockedGitHubUserOAuthKey(k) {
+			delete(resolvedEnv, k)
+		}
+	}
+	if envClassifications != nil && *envClassifications != nil {
+		for k := range *envClassifications {
+			if isBlockedGitHubUserOAuthKey(k) {
+				delete(*envClassifications, k)
+			}
+		}
+	}
+	if len(resolvedSecrets) > 0 {
+		kept := resolvedSecrets[:0:len(resolvedSecrets)]
+		for _, s := range resolvedSecrets {
+			if isBlockedGitHubUserOAuthSecret(s.Type, s.Name, s.Target) {
+				continue
+			}
+			kept = append(kept, s)
+		}
+		if len(kept) == 0 {
+			resolvedSecrets = nil
+		} else {
+			resolvedSecrets = kept
+		}
+	}
+	if len(asNeededKeys) > 0 {
+		keptKeys := make([]string, 0, len(asNeededKeys))
+		for _, k := range asNeededKeys {
+			if !isBlockedGitHubUserOAuthKey(k) {
+				keptKeys = append(keptKeys, k)
+			}
+		}
+		asNeededKeys = keptKeys
+	}
+	return resolvedSecrets, asNeededKeys
+}
+
+// isBlockedGitHubUserOAuthSecret is isBlockedInstallationGitHubSecret with the
+// user-mode key set (matched against both Name and Target).
+func isBlockedGitHubUserOAuthSecret(secretType, name, target string) bool {
+	if isBlockedGitHubUserOAuthKey(name) || isBlockedGitHubUserOAuthKey(target) {
+		return true
+	}
+	return secretType == store.SecretTypeFile && api.IsBlockedInstallationGitHubCredentialFileTarget(target)
+}
+
+// withoutUserOAuthBlockedEnvVars omits env vars blocked for "user" agents.
+func withoutUserOAuthBlockedEnvVars(envVars []store.EnvVar) []store.EnvVar {
+	out := make([]store.EnvVar, 0, len(envVars))
+	for _, ev := range envVars {
+		if !isBlockedGitHubUserOAuthKey(ev.Key) {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// deliverUserGitHubToken is deliverGitHubToken's "user" branch (contract
+// §7.3): it strips every other GitHub token door, resolves the origin user's
+// ghu_ through the broker and injects it as GITHUB_TOKEN. Any failure aborts
+// the dispatch; it never falls back to ghs_ or a PAT.
+func (d *HTTPAgentDispatcher) deliverUserGitHubToken(
+	ctx context.Context,
+	agent *store.Agent,
+	resolvedEnv map[string]string,
+	envClassifications *map[string]api.EnvKind,
+	resolvedSecrets []ResolvedSecret,
+	asNeededKeys []string,
+	operation string,
+) ([]ResolvedSecret, []string, error) {
+	resolvedSecrets, asNeededKeys = stripUserOAuthBlockedMaterial(resolvedEnv, envClassifications, resolvedSecrets, asNeededKeys)
+	origin := resolveOriginUserID(agent)
+	if origin == "" || d.userGitHubTokens == nil {
+		return resolvedSecrets, asNeededKeys, &githubUserTokenUnavailableError{cause: ErrGitHubOAuthNotConfigured}
+	}
+	tok, err := d.userGitHubTokens(ctx, origin)
+	if err != nil {
+		if ae := githubAuthRequiredFromBrokerErr(err); ae != nil {
+			return resolvedSecrets, asNeededKeys, ae
+		}
+		return resolvedSecrets, asNeededKeys, &githubUserTokenUnavailableError{cause: err}
+	}
+	if resolvedEnv == nil {
+		return resolvedSecrets, asNeededKeys, nil
+	}
+	resolvedEnv["GITHUB_TOKEN"] = tok.Token
+	classifyEnv(envClassifications, "GITHUB_TOKEN", api.EnvKindSecretInjected)
+	plain := map[string]string{
+		"SCION_GITHUB_APP_ENABLED":      "true",
+		"SCION_GITHUB_TOKEN_EXPIRY":     tok.ExpiresAt.UTC().Format(time.RFC3339),
+		"SCION_GITHUB_TOKEN_PATH":       "/tmp/.github-token",
+		"SCION_GITHUB_TOKEN_GENERATION": strconv.FormatInt(tok.Generation, 10),
+		"SCION_GITHUB_USER_LOGIN":       tok.Identity.GitHubLogin,
+		"SCION_GITHUB_USER_ID":          strconv.FormatInt(tok.Identity.GitHubUserID, 10),
+		"SCION_GITHUB_USER_NAME":        tok.Identity.Name,
+		"SCION_GITHUB_USER_EMAIL":       tok.Identity.Email,
+	}
+	for k, v := range plain {
+		resolvedEnv[k] = v
+		classifyEnv(envClassifications, k, api.EnvKindPlain)
+	}
+	if d.debug {
+		d.log.Debug(operation+": injected user GitHub token", "agent_id", agent.ID, "generation", tok.Generation)
+	}
+	return resolvedSecrets, asNeededKeys, nil
+}
