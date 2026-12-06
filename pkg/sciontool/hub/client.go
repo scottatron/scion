@@ -413,6 +413,9 @@ type writeResult struct {
 	status    int
 	fp        string
 	refusedBy string
+	// gitHubGeneration is the status reply's github_token_generation, nil
+	// when absent (including every non-heartbeat reply).
+	gitHubGeneration *int64
 }
 
 // postJSONWithRetryResult is postJSONWithRetry that also returns how the
@@ -471,6 +474,7 @@ func (c *Client) postJSONWithRetryResult(ctx context.Context, endpoint string, b
 
 		// Success
 		if resp.StatusCode < 400 {
+			res.gitHubGeneration = parseGitHubTokenGeneration(respBody)
 			return res, nil
 		}
 
@@ -507,13 +511,29 @@ func (c *Client) calculateBackoff(attempt int) time.Duration {
 // Its outcome is recorded in the client's credential state, including a
 // heartbeat that was not sent because status writes are paused.
 func (c *Client) Heartbeat(ctx context.Context) error {
-	return c.heartbeat(ctx, nil)
+	_, err := c.heartbeat(ctx, nil)
+	return err
+}
+
+// parseGitHubTokenGeneration extracts github_token_generation from a status
+// reply body; nil when absent or unparseable.
+func parseGitHubTokenGeneration(body []byte) *int64 {
+	if len(body) == 0 {
+		return nil
+	}
+	var r struct {
+		Generation *int64 `json:"github_token_generation"`
+	}
+	if err := json.Unmarshal(body, &r); err != nil {
+		return nil
+	}
+	return r.Generation
 }
 
 // heartbeat sends a heartbeat carrying liveWork (nil for none). Tier 3
 // KindBackground is placed in BackgroundWork with LiveWork left nil so older
 // Hubs that cannot enforce runtime-tiered caps drop it (ptone/scion#9751).
-func (c *Client) heartbeat(ctx context.Context, liveWork *liveness.LiveWork) error {
+func (c *Client) heartbeat(ctx context.Context, liveWork *liveness.LiveWork) (*int64, error) {
 	su := StatusUpdate{Heartbeat: true}
 	if liveWork != nil && liveWork.Kind == liveness.KindBackground {
 		su.BackgroundWork = liveWork
@@ -524,7 +544,10 @@ func (c *Client) heartbeat(ctx context.Context, liveWork *liveness.LiveWork) err
 	if c != nil && c.IsConfigured() {
 		c.recordHeartbeat(res, err)
 	}
-	return err
+	if err != nil {
+		return nil, err
+	}
+	return res.gitHubGeneration, nil
 }
 
 // ReportState sends a structured phase/activity update to the Hub.
@@ -1836,6 +1859,19 @@ const (
 type GitHubTokenRefreshResponse struct {
 	Token     string `json:"token"`
 	ExpiresAt string `json:"expires_at"`
+	// TokenType is "installation" or "user"; empty from older hubs.
+	TokenType string `json:"token_type,omitempty"`
+	// Generation is the per-user GitHub token generation (user tokens only).
+	Generation  int64              `json:"generation,omitempty"`
+	GitIdentity *GitHubGitIdentity `json:"git_identity,omitempty"`
+}
+
+// GitHubGitIdentity is the git author identity delivered with a user token.
+type GitHubGitIdentity struct {
+	Name         string `json:"name"`
+	Email        string `json:"email"`
+	GitHubLogin  string `json:"github_login,omitempty"`
+	GitHubUserID int64  `json:"github_user_id,omitempty"`
 }
 
 // GitHubExtraReadTokenResponse is the response from the GitHub token refresh
@@ -1927,11 +1963,78 @@ func (c *Client) RefreshGitHubExtraReadToken(ctx context.Context, repo string) (
 	return result.Token, nil
 }
 
-// RefreshGitHubToken calls the Hub to mint a fresh GitHub App installation token.
+// RefreshGitHubToken calls the Hub to mint a fresh GitHub token.
 // Returns the new token, its expiry time, and any error.
 func (c *Client) RefreshGitHubToken(ctx context.Context) (string, time.Time, error) {
+	res, err := c.RefreshGitHubTokenFull(ctx)
+	if err != nil {
+		return "", time.Time{}, err
+	}
+	return res.Token, res.ExpiresAt, nil
+}
+
+// GitHubTokenRefreshResult is a successful refresh-token reply with the
+// expiry parsed.
+type GitHubTokenRefreshResult struct {
+	GitHubTokenRefreshResponse
+	ExpiresAt time.Time
+}
+
+// GitHubRefreshError is a non-200 refresh-token reply. Code is the JSON
+// error envelope's error.code ("" when absent).
+type GitHubRefreshError struct {
+	Status     int
+	Code       string
+	RetryAfter time.Duration
+}
+
+func (e *GitHubRefreshError) Error() string {
+	if e.Code != "" {
+		return fmt.Sprintf("GitHub token refresh failed with status %d (%s)", e.Status, e.Code)
+	}
+	return fmt.Sprintf("GitHub token refresh failed with status %d", e.Status)
+}
+
+// Error codes in the refresh-token error envelope that cut off GitHub access.
+const (
+	ErrCodeGitHubAuthDisconnected = "github_auth_disconnected"
+	ErrCodeGitHubReauthRequired   = "github_reauth_required"
+)
+
+// IsCutoff reports whether the reply means the agent must lose its GitHub
+// token. A plain 401 "unauthorized" (hub auth problem) and 403/5xx are not.
+func (e *GitHubRefreshError) IsCutoff() bool {
+	return e.Status == http.StatusUnauthorized &&
+		(e.Code == ErrCodeGitHubAuthDisconnected || e.Code == ErrCodeGitHubReauthRequired)
+}
+
+// parseRetryAfter reads a Retry-After header in seconds or HTTP-date form.
+func parseRetryAfter(v string) time.Duration {
+	v = strings.TrimSpace(v)
+	if v == "" {
+		return 0
+	}
+	if n, err := strconv.Atoi(v); err == nil {
+		if n < 0 {
+			return 0
+		}
+		return time.Duration(n) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		if d := time.Until(t); d > 0 {
+			return d
+		}
+	}
+	return 0
+}
+
+// RefreshGitHubTokenFull is RefreshGitHubToken returning the whole reply. It
+// posts via c.do directly and never feeds the status-write gate, so a
+// GitHub-auth 401 cannot pause status heartbeats. Non-200 replies return a
+// *GitHubRefreshError.
+func (c *Client) RefreshGitHubTokenFull(ctx context.Context) (*GitHubTokenRefreshResult, error) {
 	if !c.IsConfigured() {
-		return "", time.Time{}, fmt.Errorf("hub client not configured")
+		return nil, fmt.Errorf("hub client not configured")
 	}
 
 	endpoint := fmt.Sprintf("%s/api/v1/agents/%s/refresh-token",
@@ -1944,27 +2047,30 @@ func (c *Client) RefreshGitHubToken(ctx context.Context) (string, time.Time, err
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, nil)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("failed to create request: %w", err)
+		return nil, fmt.Errorf("failed to create request: %w", err)
 	}
 
 	c.setAgentAuth(req.Header, currentToken)
 
 	resp, err := c.do(req)
 	if err != nil {
-		return "", time.Time{}, fmt.Errorf("GitHub token refresh request failed: %w", err)
+		return nil, fmt.Errorf("GitHub token refresh request failed: %w", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 
 	if resp.StatusCode != http.StatusOK {
-		return "", time.Time{}, fmt.Errorf("GitHub token refresh failed with status %d: %s",
-			resp.StatusCode, string(respBody))
+		return nil, &GitHubRefreshError{
+			Status:     resp.StatusCode,
+			Code:       secretErrorCode(respBody),
+			RetryAfter: parseRetryAfter(resp.Header.Get("Retry-After")),
+		}
 	}
 
 	var result GitHubTokenRefreshResponse
 	if err := json.Unmarshal(respBody, &result); err != nil {
-		return "", time.Time{}, fmt.Errorf("failed to parse GitHub token refresh response: %w", err)
+		return nil, fmt.Errorf("failed to parse GitHub token refresh response: %w", err)
 	}
 
 	expiresAt, err := time.Parse(time.RFC3339, result.ExpiresAt)
@@ -1972,11 +2078,11 @@ func (c *Client) RefreshGitHubToken(ctx context.Context) (string, time.Time, err
 		// Try ISO 8601 format without timezone name
 		expiresAt, err = time.Parse("2006-01-02T15:04:05Z", result.ExpiresAt)
 		if err != nil {
-			return "", time.Time{}, fmt.Errorf("failed to parse GitHub token expiry: %w", err)
+			return nil, fmt.Errorf("failed to parse GitHub token expiry: %w", err)
 		}
 	}
 
-	return result.Token, expiresAt, nil
+	return &GitHubTokenRefreshResult{GitHubTokenRefreshResponse: result, ExpiresAt: expiresAt}, nil
 }
 
 // GitHubTokenRefreshConfig configures the GitHub token refresh loop.
@@ -2282,6 +2388,10 @@ type HeartbeatConfig struct {
 	// work (ptone/scion#7855); a non-nil result is sent as the heartbeat's
 	// liveWork. Optional.
 	LiveWork func() *liveness.LiveWork
+	// OnGitHubGeneration is called with the heartbeat reply's
+	// github_token_generation when present. Heartbeats only propagate the
+	// generation; they never rotate. Optional.
+	OnGitHubGeneration func(generation int64)
 }
 
 // DefaultHeartbeatInterval is the default interval between heartbeats.
@@ -2970,8 +3080,10 @@ func (c *Client) StartHeartbeat(ctx context.Context, config *HeartbeatConfig) <-
 	var onError func(error)
 	var onSuccess func()
 	var liveWork func() *liveness.LiveWork
+	var onGitHubGen func(int64)
 
 	if config != nil {
+		onGitHubGen = config.OnGitHubGeneration
 		if config.Interval > 0 {
 			interval = config.Interval
 		}
@@ -2999,12 +3111,18 @@ func (c *Client) StartHeartbeat(ctx context.Context, config *HeartbeatConfig) <-
 					lw = liveWork()
 				}
 				heartbeatCtx, cancel := context.WithTimeout(ctx, timeout)
-				if err := c.heartbeat(heartbeatCtx, lw); err != nil {
+				gen, err := c.heartbeat(heartbeatCtx, lw)
+				if err != nil {
 					if onError != nil {
 						onError(err)
 					}
-				} else if onSuccess != nil {
-					onSuccess()
+				} else {
+					if gen != nil && onGitHubGen != nil {
+						onGitHubGen(*gen)
+					}
+					if onSuccess != nil {
+						onSuccess()
+					}
 				}
 				cancel()
 			}
