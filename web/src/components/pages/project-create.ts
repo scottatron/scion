@@ -45,6 +45,18 @@ import {
   scmMultiProviderEnabled,
 } from '../../utils/feature-flags.js';
 import { detectScmProvider, scmProviderIcon } from '../../shared/scm.js';
+import {
+  getCachedGitHubOAuthState,
+  githubConnectGateRequired,
+  GITHUB_OAUTH_CHANGED_EVENT,
+  isGitHubRevoking,
+  refreshGitHubOAuthState,
+  startGitHubOAuthConnect,
+  takeGitHubOAuthCallbackError,
+  takeGitHubOAuthDraft,
+  type GitHubOAuthState,
+} from '../../client/github-oauth.js';
+import { renderGitHubConnectGate, githubConnectGateStyles } from '../shared/github-connect-gate.js';
 import { fetchHubProjectCapabilities } from '../../client/hub-capabilities.js';
 import { current, projectsRoot } from '../../client/crumbs.js';
 import type { Capabilities, PageData } from '../../shared/types.js';
@@ -344,6 +356,60 @@ export class ScionPageProjectCreate extends LitElement {
   @state()
   private githubAppUrl: string | null = null;
 
+  @state()
+  private githubOAuth: GitHubOAuthState | null = getCachedGitHubOAuthState();
+
+  private onGitHubOAuthChanged = (event: Event): void => {
+    this.githubOAuth = (event as CustomEvent<GitHubOAuthState>).detail;
+  };
+
+  /** Form state kept across the GitHub connect redirect. */
+  private draftSnapshot(): Record<string, unknown> {
+    return {
+      name: this.name,
+      slug: this.slug,
+      slugManuallyEdited: this.slugManuallyEdited,
+      startFrom: this.startFrom,
+      templateGitRemote: this.templateGitRemote,
+      mode: this.mode,
+      gitRemote: this.gitRemote,
+      branch: this.branch,
+      gitWorkspaceMode: this.gitWorkspaceMode,
+    };
+  }
+
+  /**
+   * The workspace type and remote the submit will use: the selected template's
+   * (with its remote override) when a template is chosen, else the blank form's.
+   */
+  private effectiveWorkspace(): { mode: WorkspaceType; remote: string } {
+    const template = this.selectedTemplate;
+    if (!template) return { mode: this.mode, remote: this.gitRemote };
+    const mode = templateWorkspaceType(template);
+    const override = trimRemote(this.templateGitRemote);
+    return { mode, remote: mode === 'git' ? override || (template.gitRemote ?? '') : '' };
+  }
+
+  /**
+   * Why a non-blank starting template can't be submitted yet, or null when it can.
+   * A restored draft can name a template before the template list has loaded.
+   */
+  private templateNotReadyMessage(): string | null {
+    if (this.startFrom === START_BLANK || this.selectedTemplate) return null;
+    if (this.templatesLoading) return 'Loading template…';
+    return 'The selected template could not be loaded. Choose another starting point.';
+  }
+
+  /** The GitHub gate applies to git-backed projects whose remote is on github.com. */
+  private githubGateActive(): boolean {
+    const { mode, remote } = this.effectiveWorkspace();
+    return (
+      githubConnectGateRequired(this.githubOAuth) &&
+      mode === 'git' &&
+      detectScmProvider(remote)?.provider === 'github'
+    );
+  }
+
   // Linked-mode state
   @state()
   private localPath = '';
@@ -395,7 +461,12 @@ export class ScionPageProjectCreate extends LitElement {
     super.connectedCallback();
     if (typeof window !== 'undefined') {
       window.addEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+      window.addEventListener(GITHUB_OAUTH_CHANGED_EVENT, this.onGitHubOAuthChanged);
     }
+    this.restoreGitHubDraft();
+    const callbackError = takeGitHubOAuthCallbackError();
+    if (callbackError) this.error = callbackError;
+    void this.loadGitHubOAuth();
     void this.checkCreateCapability();
     void this.checkGitHubApp();
     void this.loadSystemStatus();
@@ -406,6 +477,36 @@ export class ScionPageProjectCreate extends LitElement {
     super.disconnectedCallback();
     if (typeof window !== 'undefined') {
       window.removeEventListener(FEATURE_FLAGS_CHANGED_EVENT, this.boundOnFeatureFlagsChanged);
+      window.removeEventListener(GITHUB_OAUTH_CHANGED_EVENT, this.onGitHubOAuthChanged);
+    }
+  }
+
+  private async loadGitHubOAuth(): Promise<void> {
+    try {
+      this.githubOAuth = await refreshGitHubOAuthState();
+    } catch {
+      // Without a status the gate stays hidden and the Hub enforces the rule on submit.
+      this.githubOAuth = null;
+    }
+  }
+
+  /** Restores the form draft saved before the GitHub connect redirect, then clears it. */
+  private restoreGitHubDraft(): void {
+    const draft = takeGitHubOAuthDraft<Record<string, unknown>>('project-create');
+    if (!draft) return;
+    if (typeof draft.name === 'string') this.name = draft.name;
+    if (typeof draft.slug === 'string') this.slug = draft.slug;
+    if (typeof draft.slugManuallyEdited === 'boolean') {
+      this.slugManuallyEdited = draft.slugManuallyEdited;
+    }
+    if (typeof draft.startFrom === 'string') this.startFrom = draft.startFrom;
+    if (typeof draft.templateGitRemote === 'string')
+      this.templateGitRemote = draft.templateGitRemote;
+    if (draft.mode === 'shared' || draft.mode === 'git') this.mode = draft.mode;
+    if (typeof draft.gitRemote === 'string') this.gitRemote = draft.gitRemote;
+    if (typeof draft.branch === 'string') this.branch = draft.branch;
+    if (typeof draft.gitWorkspaceMode === 'string') {
+      this.gitWorkspaceMode = draft.gitWorkspaceMode as GitWorkspaceMode;
     }
   }
 
@@ -556,6 +657,8 @@ export class ScionPageProjectCreate extends LitElement {
   }
 
   static override styles = css`
+    ${githubConnectGateStyles}
+
     :host {
       display: block;
     }
@@ -1143,6 +1246,15 @@ export class ScionPageProjectCreate extends LitElement {
   }
 
   private async handleSubmit(_e: Event): Promise<void> {
+    const templateNotReady = this.templateNotReadyMessage();
+    if (templateNotReady) {
+      this.error = templateNotReady;
+      return;
+    }
+    if (this.githubGateActive()) {
+      this.error = 'Connect GitHub to continue.';
+      return;
+    }
     if (!this.name.trim()) {
       this.error = 'Project name is required.';
       return;
@@ -1379,6 +1491,12 @@ export class ScionPageProjectCreate extends LitElement {
         <p>Set up a new project workspace for your agents.</p>
       </div>
 
+      ${this.githubGateActive()
+        ? renderGitHubConnectGate(
+            () => startGitHubOAuthConnect('project-create', this.draftSnapshot()),
+            isGitHubRevoking(this.githubOAuth)
+          )
+        : nothing}
       ${this.createAccess === 'checking'
         ? html`<div class="capability-loading"><sl-spinner></sl-spinner></div>`
         : this.createAccess === 'allowed'
@@ -1989,7 +2107,7 @@ export class ScionPageProjectCreate extends LitElement {
             <sl-button
               variant="primary"
               ?loading=${this.submitting}
-              ?disabled=${this.submitting}
+              ?disabled=${this.submitting || this.templateNotReadyMessage() !== null}
               @click=${(e: Event) => this.handleSubmit(e)}
             >
               <sl-icon slot="prefix" name="folder-plus"></sl-icon>
