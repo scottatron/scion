@@ -103,7 +103,7 @@ func (s *Server) agentListUserSecrets(
 		if !m.AllowProgeny || !eligible[m.ID] {
 			continue
 		}
-		if usesInstallationGitHubToken(facts.Agent) &&
+		if usesClosedGitHubTokenDoors(facts.Agent) &&
 			isBlockedInstallationGitHubSecret(m.SecretType, m.Name, m.Target) {
 			continue
 		}
