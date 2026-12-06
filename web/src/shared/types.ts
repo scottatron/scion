@@ -562,6 +562,7 @@ export type AgentActivity =
   | 'completed'
   | 'limits_exceeded'
   | 'harness_error'
+  | 'github_auth_required'
   | 'stalled'
   | 'offline';
 
