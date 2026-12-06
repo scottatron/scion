@@ -1223,7 +1223,13 @@ func (s *Server) writeStartClaimError(ctx context.Context, w http.ResponseWriter
 		ref.write(w)
 		return true
 	}
+	var authRequired *githubAuthRequiredError
 	switch {
+	case errors.As(err, &authRequired):
+		// A user-mode agent whose origin user is disconnected: the start is
+		// refused with the connect hint, never with another token.
+		writeGitHubAuthRequired(w, authRequired)
+		return true
 	case errors.Is(err, errStartingWrite):
 		// The starting write before dispatch failed (409 when the stored
 		// phase moved on), as beginStartDispatchHTTP answers.
