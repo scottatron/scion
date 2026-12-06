@@ -1,0 +1,236 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"bytes"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
+	"github.com/GoogleCloudPlatform/scion/pkg/config"
+	"github.com/GoogleCloudPlatform/scion/pkg/store"
+)
+
+// newAgentWithPref creates an agent in a fresh project with the given token
+// preference ("" = none).
+func newAgentWithPref(t *testing.T, e *ghOAuthEnv, pref string, ancestry []string) *store.Agent {
+	t.Helper()
+	a := newUserModeAgent(t, e, ancestry)
+	a.AppliedConfig.GitHubTokenPreference = pref
+	require.NoError(t, e.st.UpdateAgent(context.Background(), a))
+	return a
+}
+
+func heartbeatBody(t *testing.T, e *ghOAuthEnv, a *store.Agent) map[string]any {
+	t.Helper()
+	tok := e.srv.generateRecordedAgentToken(t, a.ID, a.ProjectID, []AgentTokenScope{ScopeAgentStatusUpdate}, []string{e.user.ID})
+	rec := doRequestWithAgentToken(t, e.srv, http.MethodPost, "/api/v1/agents/"+a.ID+"/status", map[string]any{"heartbeat": true}, tok)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	var out map[string]any
+	require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &out))
+	return out
+}
+
+func TestUserModeRefresh_ErrorMatrix(t *testing.T) {
+	t.Run("reauth_required is 401 github_reauth_required", func(t *testing.T) {
+		e := newGHOAuthEnv(t)
+		require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+		a := newUserModeAgent(t, e, []string{e.user.ID})
+		setAccessExpiry(t, e, time.Now().Add(time.Hour))
+		e.gh.refreshErr = "bad_refresh_token"
+		code, body := userModeRefresh(t, e, a, []string{e.user.ID})
+		assert.Equal(t, http.StatusUnauthorized, code)
+		assert.Contains(t, body, "github_reauth_required")
+		assert.NotContains(t, body, "ghr_")
+	})
+	t.Run("suspended origin user is 403", func(t *testing.T) {
+		e := newGHOAuthEnv(t)
+		require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+		a := newUserModeAgent(t, e, []string{e.user.ID})
+		u, err := e.st.GetUser(context.Background(), e.user.ID)
+		require.NoError(t, err)
+		u.Status = store.UserStatusSuspended
+		require.NoError(t, e.st.UpdateUser(context.Background(), u))
+		code, body := userModeRefresh(t, e, a, []string{e.user.ID})
+		assert.Equal(t, http.StatusForbidden, code)
+		assert.NotContains(t, body, "ghu_")
+	})
+	t.Run("shell agent is 403", func(t *testing.T) {
+		e := newGHOAuthEnv(t)
+		require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+		a := newUserModeAgent(t, e, []string{e.user.ID})
+		a.HarnessConfig = config.ShellHarnessConfigName
+		require.NoError(t, e.st.UpdateAgent(context.Background(), a))
+		code, body := userModeRefresh(t, e, a, []string{e.user.ID})
+		assert.Equal(t, http.StatusForbidden, code)
+		assert.NotContains(t, body, "ghu_")
+	})
+	t.Run("non-user ancestor in chain is 403", func(t *testing.T) {
+		e := newGHOAuthEnv(t)
+		require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+		anc := newAgentWithPref(t, e, "", []string{e.user.ID})
+		child := newUserModeAgent(t, e, []string{e.user.ID, anc.ID})
+		code, body := userModeRefresh(t, e, child, []string{e.user.ID, anc.ID})
+		assert.Equal(t, http.StatusForbidden, code)
+		assert.NotContains(t, body, "ghu_")
+	})
+}
+
+func TestUserModeRefresh_AllowProgenyChain(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+
+	parent := newUserModeAgent(t, e, []string{e.user.ID})
+	child := newUserModeAgent(t, e, []string{e.user.ID, parent.ID})
+	code, body := userModeRefresh(t, e, child, []string{e.user.ID, parent.ID})
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Contains(t, body, "ghu_")
+	assert.NotContains(t, body, "ghr_")
+
+	mid := newAgentWithPref(t, e, DispatchAgentGitHubTokenInstallation, []string{e.user.ID, parent.ID})
+	grand := newUserModeAgent(t, e, []string{e.user.ID, parent.ID, mid.ID})
+	code, body = userModeRefresh(t, e, grand, []string{e.user.ID, parent.ID, mid.ID})
+	assert.Equal(t, http.StatusForbidden, code)
+	assert.NotContains(t, body, "ghu_")
+}
+
+func TestUserModeHeartbeat_GenerationSemantics(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+
+	inst := newAgentWithPref(t, e, DispatchAgentGitHubTokenInstallation, []string{e.user.ID})
+	assert.NotContains(t, heartbeatBody(t, e, inst), "github_token_generation")
+	none := newAgentWithPref(t, e, "", []string{e.user.ID})
+	assert.NotContains(t, heartbeatBody(t, e, none), "github_token_generation")
+
+	a := newUserModeAgent(t, e, []string{e.user.ID})
+	genBefore := e.row().Generation
+
+	// An expired access token must not be rotated by a heartbeat.
+	expireAccessToken(t, e)
+	genBefore = e.row().Generation
+	refreshesBefore := e.gh.refreshes
+	out := heartbeatBody(t, e, a)
+	assert.EqualValues(t, genBefore, out["github_token_generation"])
+	assert.Equal(t, refreshesBefore, e.gh.refreshes, "heartbeat must not call GitHub")
+	assert.Equal(t, genBefore, e.row().Generation, "heartbeat must not rotate")
+
+	// A reauth_required transition bumps the generation, and the heartbeat
+	// reports the bumped value (even though no token is held any more).
+	e.gh.refreshErr = "bad_refresh_token"
+	_, err := e.srv.UserGitHubAccessToken(context.Background(), e.user.ID)
+	require.ErrorIs(t, err, ErrGitHubReauthRequired)
+	after := e.row().Generation
+	require.Greater(t, after, genBefore)
+	out = heartbeatBody(t, e, a)
+	assert.EqualValues(t, after, out["github_token_generation"])
+}
+
+func TestIsBlockedGitHubUserOAuthKey_Doors(t *testing.T) {
+	cases := []struct {
+		key          string
+		blockedUser  bool
+		blockedInsta bool
+	}{
+		{"GITHUB_TOKEN", true, true},
+		{"GH_TOKEN", true, true},
+		{"GH_ENTERPRISE_TOKEN", true, true},
+		{"GITHUB_ENTERPRISE_TOKEN", true, true},
+		{"SCION_USER_GITHUB_TOKEN", true, true},
+		{"COPILOT_GITHUB_TOKEN", true, false},
+		{"SCION_GITHUB_APP_CLIENT_SECRET", true, false},
+		{"GITHUB_APP_CLIENT_SECRET", true, false},
+		{"GITHUB_CLIENT_SECRET", true, false},
+		{"github_oauth.refresh", true, false},
+		{"github_oauth.", true, false},
+		{"KEEP_ME", false, false},
+		{"GITHUB_USER", false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.key, func(t *testing.T) {
+			assert.Equal(t, c.blockedUser, isBlockedGitHubUserOAuthKey(c.key), "user agent")
+			assert.Equal(t, c.blockedInsta, isBlockedInstallationGitHubEnvKey(c.key), "installation agent")
+		})
+	}
+	// File-type secret doors close for user agents too.
+	assert.True(t, isBlockedGitHubUserOAuthSecret(store.SecretTypeFile, "x", "~/.config/gh/hosts.yml"))
+	assert.True(t, isBlockedGitHubUserOAuthSecret(store.SecretTypeEnvironment, "COPILOT_GITHUB_TOKEN", ""))
+	assert.False(t, isBlockedGitHubUserOAuthSecret(store.SecretTypeEnvironment, "KEEP_ME", ""))
+}
+
+func TestUserModeDispatch_UnconnectedAndReauthFailClosed(t *testing.T) {
+	for _, status := range []string{"unconnected", store.GitHubOAuthStatusReauthRequired} {
+		t.Run(status, func(t *testing.T) {
+			e := newGHOAuthEnv(t)
+			if status != "unconnected" {
+				require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+				setAccessExpiry(t, e, time.Now().Add(time.Hour))
+				e.gh.refreshErr = "bad_refresh_token"
+				_, err := e.srv.UserGitHubAccessToken(context.Background(), e.user.ID)
+				require.ErrorIs(t, err, ErrGitHubReauthRequired)
+			}
+			a := newUserModeAgent(t, e, []string{e.user.ID})
+			d := &HTTPAgentDispatcher{userGitHubTokens: e.srv.EnsureFreshUserGitHubToken}
+			req := &CredentialInjectionRequest{
+				Agent:     a,
+				Operation: "start",
+				ResolvedEnv: map[string]string{
+					"GITHUB_TOKEN": "ghs_installation", "GH_TOKEN": "ghp_pat",
+				},
+			}
+			_, err := githubCredentialInjector{}.Inject(context.Background(), d, req)
+			var ae *githubAuthRequiredError
+			require.ErrorAs(t, err, &ae)
+			assert.Equal(t, status, ae.Status)
+			assert.NotContains(t, req.ResolvedEnv, "GITHUB_TOKEN", "no ghs_/PAT fallback")
+			assert.NotContains(t, req.ResolvedEnv, "GH_TOKEN")
+		})
+	}
+}
+
+func TestUserModeCreate_UnconnectedIs409(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	p := &store.Project{ID: api.NewUUID(), Name: "um-create", Slug: "um-create-" + api.NewUUID()[:8]}
+	require.NoError(t, e.st.CreateProject(context.Background(), p))
+	grantProjectAccessOnly(t, e.st, e.user.ID, p.ID)
+
+	rec := postAsUser(t, e, http.MethodPost, "/api/v1/agents",
+		map[string]any{"name": "um-new", "projectId": p.ID, "githubToken": "user"})
+	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+	assert.Equal(t, "github_auth_required", oauthErrCode(t, rec))
+	assert.NotContains(t, rec.Body.String(), "ghs_")
+}
+
+func postAsUser(t *testing.T, e *ghOAuthEnv, method, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	tok, _, _, err := e.srv.userTokenService.GenerateTokenPair(e.user.ID, e.user.Email, e.user.DisplayName, e.user.Role, ClientTypeWeb)
+	require.NoError(t, err)
+	b, err := json.Marshal(body)
+	require.NoError(t, err)
+	req := httptest.NewRequest(method, path, bytes.NewReader(b))
+	req.Header.Set("Authorization", "Bearer "+tok)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	e.srv.Handler().ServeHTTP(rec, req)
+	return rec
+}
