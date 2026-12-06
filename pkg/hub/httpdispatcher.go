@@ -232,16 +232,16 @@ func (d *HTTPAgentDispatcher) githubMintProject(ctx context.Context, agent *stor
 // It looks up the runtime broker endpoint from the store and uses HTTPRuntimeBrokerClient
 // to make the actual API calls.
 type HTTPAgentDispatcher struct {
-	store             store.Store
-	client            RuntimeBrokerClient
-	tokenGenerator    AgentTokenGenerator
-	secretBackend     secret.SecretBackend
-	authzService      *AuthzService        // Optional authz service for progeny secret verification
-	githubAppMinter   GitHubAppTokenMinter // Optional GitHub App token minter
+	store           store.Store
+	client          RuntimeBrokerClient
+	tokenGenerator  AgentTokenGenerator
+	secretBackend   secret.SecretBackend
+	authzService    *AuthzService        // Optional authz service for progeny secret verification
+	githubAppMinter GitHubAppTokenMinter // Optional GitHub App token minter
 	// userGitHubTokens resolves a fresh per-user ghu_ token for agents with
 	// GitHubTokenPreference "user" (Server.EnsureFreshUserGitHubToken); nil
 	// fails such dispatches closed.
-	userGitHubTokens func(ctx context.Context, userID string) (*UserGitHubToken, error)
+	userGitHubTokens  func(ctx context.Context, userID string) (*UserGitHubToken, error)
 	hubEndpoint       string               // Hub endpoint URL for agents to call back
 	agentEndpoint     string               // Optional override of hubEndpoint for SCION_HUB_ENDPOINT only
 	hubName           string               // Hub display name for agent log labeling
@@ -3163,9 +3163,9 @@ func (d *HTTPAgentDispatcher) finalizeEnv(ctx context.Context, agent *store.Agen
 	if req.ResolvedEnv == nil {
 		req.ResolvedEnv = map[string]string{}
 	}
-	installationOnly := usesClosedGitHubTokenDoors(agent)
+	doors := githubDoorsFor(agent)
 	for k, v := range env {
-		if installationOnly && isBlockedInstallationGitHubEnvKey(k) {
+		if doors.blocksEnvKey(k) {
 			continue
 		}
 		req.ResolvedEnv[k] = v
@@ -3771,9 +3771,9 @@ func (d *HTTPAgentDispatcher) resolveAsNeededForKeys(
 	delete(keySet, agentTZEnvKey)
 	// When the agent requires installation-only GitHub tokens, never satisfy
 	// as_needed requests for GITHUB_TOKEN or GH_* aliases from stored PATs.
-	if usesClosedGitHubTokenDoors(agent) {
+	if doors := githubDoorsFor(agent); doors.closed() {
 		for k := range keySet {
-			if isBlockedInstallationGitHubEnvKey(k) {
+			if doors.blocksEnvKey(k) {
 				delete(keySet, k)
 			}
 		}
@@ -3914,9 +3914,9 @@ func (d *HTTPAgentDispatcher) resolveAsNeededForKeys(
 	}
 
 	delete(result, agentTZEnvKey)
-	if usesClosedGitHubTokenDoors(agent) {
+	if doors := githubDoorsFor(agent); doors.closed() {
 		for k := range result {
-			if isBlockedInstallationGitHubEnvKey(k) {
+			if doors.blocksEnvKey(k) {
 				delete(result, k)
 			}
 		}

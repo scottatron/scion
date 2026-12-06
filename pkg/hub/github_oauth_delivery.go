@@ -57,7 +57,7 @@ type githubUserTokenUnavailableError struct{ cause error }
 func (e *githubUserTokenUnavailableError) Error() string {
 	return "github user token unavailable: " + e.cause.Error()
 }
-func (e *githubUserTokenUnavailableError) Unwrap() error { return e.cause }
+func (e *githubUserTokenUnavailableError) Unwrap() error  { return e.cause }
 func (e *githubUserTokenUnavailableError) FailsDispatch() {}
 
 // githubAuthRequiredFromBrokerErr maps a broker error to the 409 error for

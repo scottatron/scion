@@ -19,6 +19,7 @@ import (
 	"errors"
 	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -64,19 +65,87 @@ func usesClosedGitHubTokenDoors(agent *store.Agent) bool {
 	return usesInstallationGitHubToken(agent) || usesUserOAuthGitHubToken(agent)
 }
 
-// agentHasClosedGitHubTokenDoors is the tri-state store-backed form of
-// usesClosedGitHubTokenDoors; any lookup failure is returned so callers fail
-// closed.
-func (s *Server) agentHasClosedGitHubTokenDoors(ctx context.Context, agentID string) (bool, error) {
+// githubDoors is how an agent's stored/user-supplied GitHub credential doors
+// are closed: not at all, for installation-only agents (the installation key
+// set), or for "user" OAuth agents (the wider user key set).
+type githubDoors uint8
+
+const (
+	doorsOpen githubDoors = iota
+	doorsInstallation
+	doorsUser
+)
+
+func githubDoorsFor(agent *store.Agent) githubDoors {
+	switch {
+	case usesUserOAuthGitHubToken(agent):
+		return doorsUser
+	case usesInstallationGitHubToken(agent):
+		return doorsInstallation
+	}
+	return doorsOpen
+}
+
+func (d githubDoors) closed() bool { return d != doorsOpen }
+
+func (d githubDoors) blocksEnvKey(key string) bool {
+	switch d {
+	case doorsUser:
+		return isBlockedGitHubUserOAuthKey(key)
+	case doorsInstallation:
+		return isBlockedInstallationGitHubEnvKey(key)
+	}
+	return false
+}
+
+func (d githubDoors) blocksSecret(secretType, name, target string) bool {
+	switch d {
+	case doorsUser:
+		return isBlockedGitHubUserOAuthSecret(secretType, name, target)
+	case doorsInstallation:
+		return isBlockedInstallationGitHubSecret(secretType, name, target)
+	}
+	return false
+}
+
+func (d githubDoors) withoutBlockedEnvVars(envVars []store.EnvVar) []store.EnvVar {
+	if !d.closed() || len(envVars) == 0 {
+		return envVars
+	}
+	out := make([]store.EnvVar, 0, len(envVars))
+	for _, ev := range envVars {
+		if !d.blocksEnvKey(ev.Key) {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+func (d githubDoors) withoutBlockedSecrets(metas []secret.SecretMeta) []secret.SecretMeta {
+	if !d.closed() || len(metas) == 0 {
+		return metas
+	}
+	out := make([]secret.SecretMeta, 0, len(metas))
+	for _, m := range metas {
+		if !d.blocksSecret(m.SecretType, m.Name, m.Target) {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
+// agentGitHubDoors is the tri-state store-backed form of githubDoorsFor; any
+// lookup failure is returned so callers fail closed.
+func (s *Server) agentGitHubDoors(ctx context.Context, agentID string) (githubDoors, error) {
 	if agentID == "" {
-		return false, nil
+		return doorsOpen, nil
 	}
 	if s == nil || s.store == nil {
-		return false, errors.New("store unavailable")
+		return doorsOpen, errors.New("store unavailable")
 	}
 	ag, err := s.store.GetAgent(ctx, agentID)
 	if err != nil {
-		return false, err
+		return doorsOpen, err
 	}
-	return usesClosedGitHubTokenDoors(ag), nil
+	return githubDoorsFor(ag), nil
 }

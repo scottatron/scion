@@ -4390,12 +4390,13 @@ func isTerminalAgentPhase(phase string) bool {
 // env-gather key slice when agent uses installation-only GitHub tokens so the
 // failure check and the returned EnvGatherResponse agree on the same needs set.
 func filterInstallationEnvGatherKeys(agent *store.Agent, keys []string) []string {
-	if !usesClosedGitHubTokenDoors(agent) || len(keys) == 0 {
+	doors := githubDoorsFor(agent)
+	if !doors.closed() || len(keys) == 0 {
 		return keys
 	}
 	out := make([]string, 0, len(keys))
 	for _, k := range keys {
-		if isBlockedInstallationGitHubEnvKey(k) {
+		if doors.blocksEnvKey(k) {
 			continue
 		}
 		out = append(out, k)
@@ -4412,7 +4413,7 @@ func (s *Server) buildEnvGatherResponse(ctx context.Context, agent *store.Agent,
 	// TZ is never gathered: never forward it to the CLI as a need, even if
 	// an older broker reported one the dispatcher did not already remove.
 	takeTZGatherNeed(brokerReqs)
-	installationOnly := usesClosedGitHubTokenDoors(agent)
+	doors := githubDoorsFor(agent)
 
 	resp := &EnvGatherResponse{
 		AgentID:   agent.ID,
@@ -4434,7 +4435,7 @@ func (s *Server) buildEnvGatherResponse(ctx context.Context, agent *store.Agent,
 
 	// Label each key the Hub provided with the source whose value won.
 	for _, key := range brokerReqs.HubHas {
-		if installationOnly && isBlockedInstallationGitHubEnvKey(key) {
+		if doors.blocksEnvKey(key) {
 			continue
 		}
 		if key == agentTZEnvKey {
@@ -4458,7 +4459,7 @@ func (s *Server) buildEnvGatherResponse(ctx context.Context, agent *store.Agent,
 	if len(brokerReqs.SecretInfo) > 0 {
 		resp.SecretInfo = make(map[string]SecretKeyInfo, len(brokerReqs.SecretInfo))
 		for k, v := range brokerReqs.SecretInfo {
-			if installationOnly && isBlockedInstallationGitHubEnvKey(k) {
+			if doors.blocksEnvKey(k) {
 				continue
 			}
 			resp.SecretInfo[k] = SecretKeyInfo{

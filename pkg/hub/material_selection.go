@@ -189,8 +189,11 @@ const (
 // check-7 Detail string (Decision.Reason verbatim; "" for user scope, which
 // makes no such decision).
 func (s *Server) selectRuntimeMaterial(ctx context.Context, ident AgentIdentity, facts *TargetFacts, scope, key string, decisionCache *projectDecisionCache) (item ItemResult, value *secret.SecretWithValue, permission, detail string) {
-	installationOnly := facts != nil && usesClosedGitHubTokenDoors(facts.Agent)
-	if installationOnly && isBlockedInstallationGitHubEnvKey(key) {
+	doors := doorsOpen
+	if facts != nil {
+		doors = githubDoorsFor(facts.Agent)
+	}
+	if doors.blocksEnvKey(key) {
 		switch scope {
 		case store.ScopeAgent:
 			return ItemResult{
@@ -263,7 +266,7 @@ func (s *Server) selectRuntimeMaterial(ctx context.Context, ident AgentIdentity,
 	if !item.Allowed {
 		return item, nil, permission, detail
 	}
-	if installationOnly && isBlockedInstallationGitHubSecret(item.Meta.SecretType, item.Meta.Name, item.Meta.Target) {
+	if doors.blocksSecret(item.Meta.SecretType, item.Meta.Name, item.Meta.Target) {
 		item.Allowed = false
 		item.Reason = ReasonGitHubTokenInstallationOnly
 		return item, nil, permission, ""

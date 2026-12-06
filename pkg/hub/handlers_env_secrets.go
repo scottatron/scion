@@ -454,8 +454,8 @@ func (s *Server) listEnvVars(w http.ResponseWriter, r *http.Request) {
 	} else {
 		envVars = withoutSecretEnvVars(envVars)
 	}
-	if installationOnly {
-		envVars = withoutInstallationBlockedEnvVars(envVars)
+	if installationOnly.closed() {
+		envVars = installationOnly.withoutBlockedEnvVars(envVars)
 	}
 
 	// Mask sensitive values
@@ -523,7 +523,7 @@ func (s *Server) serveEnvVarByKey(w http.ResponseWriter, ctx context.Context, ke
 	if !ok {
 		return
 	}
-	if installationOnly && isBlockedInstallationGitHubEnvKey(key) {
+	if installationOnly.blocksEnvKey(key) {
 		writeErrorFromErr(w, store.ErrNotFound, "")
 		return
 	}
@@ -540,7 +540,7 @@ func (s *Server) serveEnvVarByKey(w http.ResponseWriter, ctx context.Context, ke
 			meta, metaErr := s.secretBackend.GetMeta(ctx, key, scope, scopeID)
 			if metaErr == nil && meta.SecretType == store.SecretTypeEnvironment &&
 				!agentHiddenHubSecret(ctx, scope, *meta) &&
-				(!installationOnly || !isBlockedInstallationGitHubEnvKey(meta.Target)) {
+				!installationOnly.blocksEnvKey(meta.Target) {
 				ev := secretMetaToEnvVar(*meta)
 				writeJSON(w, http.StatusOK, &ev)
 				return
@@ -876,7 +876,7 @@ func secretMetaToEnvVar(m secret.SecretMeta) store.EnvVar {
 	}
 }
 
-func (s *Server) mergeEnvironmentSecrets(ctx context.Context, envVars []store.EnvVar, filter store.EnvVarFilter, warning string, installationOnly bool) []store.EnvVar {
+func (s *Server) mergeEnvironmentSecrets(ctx context.Context, envVars []store.EnvVar, filter store.EnvVarFilter, warning string, installationOnly githubDoors) []store.EnvVar {
 	if s.secretBackend == nil {
 		return envVars
 	}
@@ -892,8 +892,8 @@ func (s *Server) mergeEnvironmentSecrets(ctx context.Context, envVars []store.En
 		return envVars
 	}
 	metas = withoutSystemOneReservedSecrets(withoutAgentHiddenHubSecrets(ctx, filter.Scope, metas))
-	if installationOnly {
-		metas = withoutInstallationBlockedSecrets(metas)
+	if installationOnly.closed() {
+		metas = installationOnly.withoutBlockedSecrets(metas)
 	}
 	return mergeEnvironmentSecretMetadata(envVars, metas)
 }
@@ -1016,7 +1016,7 @@ func withoutAgentHiddenHubSecrets(ctx context.Context, scope string, metas []sec
 // secret-flagged and secret-shadowed rows when an agent caller lacks
 // ScopeProjectSecretRead (ptone/scion#8211). Returns false after writing an
 // error response if shadow-check lookup fails closed.
-func (s *Server) applyEnvironmentSecretsToEnvVarList(w http.ResponseWriter, ctx context.Context, envVars []store.EnvVar, filter store.EnvVarFilter, warning string, installationOnly bool) ([]store.EnvVar, bool) {
+func (s *Server) applyEnvironmentSecretsToEnvVarList(w http.ResponseWriter, ctx context.Context, envVars []store.EnvVar, filter store.EnvVarFilter, warning string, installationOnly githubDoors) ([]store.EnvVar, bool) {
 	if !agentLacksProjectSecretReadScope(ctx, filter.Scope) {
 		return s.mergeEnvironmentSecrets(ctx, envVars, filter, warning, installationOnly), true
 	}
@@ -1146,8 +1146,8 @@ func (s *Server) listSecrets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	metas = withoutInternalSecrets(withoutSystemOneReservedSecrets(withoutAgentHiddenHubSecrets(ctx, scope, metas)))
-	if installationOnly {
-		metas = withoutInstallationBlockedSecrets(metas)
+	if installationOnly.closed() {
+		metas = installationOnly.withoutBlockedSecrets(metas)
 	}
 	// Convert to store.Secret for response compatibility
 	secrets := make([]store.Secret, len(metas))
@@ -1208,13 +1208,13 @@ func (s *Server) getSecret(w http.ResponseWriter, r *http.Request, key string) {
 	if !ok {
 		return
 	}
-	if isSystemOneReservedSecretKey(key) || (installationOnly && isBlockedInstallationGitHubEnvKey(key)) {
+	if isSystemOneReservedSecretKey(key) || (installationOnly.blocksEnvKey(key)) {
 		writeErrorFromErr(w, store.ErrNotFound, "")
 		return
 	}
 
 	meta, err := s.secretBackend.GetMeta(ctx, key, scope, scopeID)
-	if err == nil && (meta.SecretType == store.SecretTypeInternal || agentHiddenHubSecret(ctx, scope, *meta) || (installationOnly && isBlockedInstallationGitHubSecret(meta.SecretType, meta.Name, meta.Target))) {
+	if err == nil && (meta.SecretType == store.SecretTypeInternal || agentHiddenHubSecret(ctx, scope, *meta) || (installationOnly.blocksSecret(meta.SecretType, meta.Name, meta.Target))) {
 		// The same response as a key that does not exist.
 		err = store.ErrNotFound
 	}
@@ -2490,8 +2490,7 @@ func (s *Server) agentListSecrets(w http.ResponseWriter, r *http.Request, agentI
 				if m.SecretType == store.SecretTypeInternal {
 					continue
 				}
-				if usesClosedGitHubTokenDoors(facts.Agent) &&
-					isBlockedInstallationGitHubSecret(m.SecretType, m.Name, m.Target) {
+				if githubDoorsFor(facts.Agent).blocksSecret(m.SecretType, m.Name, m.Target) {
 					continue
 				}
 				target := m.Target
@@ -2549,8 +2548,7 @@ func (s *Server) agentListSecrets(w http.ResponseWriter, r *http.Request, agentI
 					if m.SecretType == store.SecretTypeInternal {
 						continue
 					}
-					if usesClosedGitHubTokenDoors(facts.Agent) &&
-						isBlockedInstallationGitHubSecret(m.SecretType, m.Name, m.Target) {
+					if githubDoorsFor(facts.Agent).blocksSecret(m.SecretType, m.Name, m.Target) {
 						continue
 					}
 					target := m.Target
@@ -2663,8 +2661,8 @@ func (s *Server) handleProjectEnvVars(w http.ResponseWriter, r *http.Request, pr
 		if !ok {
 			return
 		}
-		if installationOnly {
-			envVars = withoutInstallationBlockedEnvVars(envVars)
+		if installationOnly.closed() {
+			envVars = installationOnly.withoutBlockedEnvVars(envVars)
 		}
 		// Mask sensitive values
 		for i := range envVars {
@@ -2950,8 +2948,8 @@ func (s *Server) handleProjectSecrets(w http.ResponseWriter, r *http.Request, pr
 			return
 		}
 		metas = withoutInternalSecrets(withoutSystemOneReservedSecrets(metas))
-		if installationOnly {
-			metas = withoutInstallationBlockedSecrets(metas)
+		if installationOnly.closed() {
+			metas = installationOnly.withoutBlockedSecrets(metas)
 		}
 		secrets := make([]store.Secret, len(metas))
 		for i, m := range metas {
@@ -2978,12 +2976,12 @@ func (s *Server) handleScopedSecretByKey(w http.ResponseWriter, r *http.Request,
 		if !ok {
 			return
 		}
-		if isSystemOneReservedSecretKey(key) || (installationOnly && isBlockedInstallationGitHubEnvKey(key)) {
+		if isSystemOneReservedSecretKey(key) || (installationOnly.blocksEnvKey(key)) {
 			writeErrorFromErr(w, store.ErrNotFound, "")
 			return
 		}
 		meta, err := s.secretBackend.GetMeta(ctx, key, scope, scopeID)
-		if err == nil && (meta.SecretType == store.SecretTypeInternal || (installationOnly && isBlockedInstallationGitHubSecret(meta.SecretType, meta.Name, meta.Target))) {
+		if err == nil && (meta.SecretType == store.SecretTypeInternal || (installationOnly.blocksSecret(meta.SecretType, meta.Name, meta.Target))) {
 			err = store.ErrNotFound
 		}
 		if err != nil {
@@ -3772,8 +3770,8 @@ func (s *Server) handleBrokerEnvVars(w http.ResponseWriter, r *http.Request, bro
 		}
 		envVars = s.mergeEnvironmentSecrets(ctx, envVars, filter,
 			"failed to list environment secrets for broker env var merge", installationOnly)
-		if installationOnly {
-			envVars = withoutInstallationBlockedEnvVars(envVars)
+		if installationOnly.closed() {
+			envVars = installationOnly.withoutBlockedEnvVars(envVars)
 		}
 		for i := range envVars {
 			if envVars[i].Sensitive {
@@ -3841,8 +3839,8 @@ func (s *Server) handleBrokerSecrets(w http.ResponseWriter, r *http.Request, bro
 			return
 		}
 		metas = withoutInternalSecrets(withoutSystemOneReservedSecrets(metas))
-		if installationOnly {
-			metas = withoutInstallationBlockedSecrets(metas)
+		if installationOnly.closed() {
+			metas = installationOnly.withoutBlockedSecrets(metas)
 		}
 		secrets := make([]store.Secret, len(metas))
 		for i, m := range metas {

@@ -379,24 +379,24 @@ func (s *Server) parentAgentUsesInstallationGitHubToken(ctx context.Context, aut
 // store lookup fails, this fails closed: store.ErrNotFound (deleted caller)
 // writes HTTP 403 without retry advice; other lookup errors write HTTP 503
 // ErrCodeUnavailable, returning (false, false) so the handler aborts.
-func (s *Server) callerAgentUsesInstallationGitHubToken(w http.ResponseWriter, ctx context.Context) (installationOnly bool, ok bool) {
+func (s *Server) callerAgentUsesInstallationGitHubToken(w http.ResponseWriter, ctx context.Context) (installationOnly githubDoors, ok bool) {
 	agentIdent := GetAgentIdentityFromContext(ctx)
 	if agentIdent == nil {
-		return false, true
+		return doorsOpen, true
 	}
-	usesInst, err := s.agentHasClosedGitHubTokenDoors(ctx, agentIdent.ID())
+	usesInst, err := s.agentGitHubDoors(ctx, agentIdent.ID())
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			slog.Warn("Refusing material read: calling agent record no longer exists",
 				"agent_id", agentIdent.ID())
 			Forbidden(w)
-			return false, false
+			return doorsOpen, false
 		}
 		slog.Warn("Refusing material read: failed to verify calling agent GitHub token preference",
 			"agent_id", agentIdent.ID(), "error", err)
 		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
 			"Could not verify agent GitHub token preference; retry", nil)
-		return false, false
+		return doorsOpen, false
 	}
 	return usesInst, true
 }
@@ -404,7 +404,7 @@ func (s *Server) callerAgentUsesInstallationGitHubToken(w http.ResponseWriter, c
 type callerGitHubTokenPrefCacheKey struct{}
 
 type callerGitHubTokenPrefEntry struct {
-	usesInst bool
+	usesInst githubDoors
 	err      error
 }
 
@@ -423,9 +423,9 @@ func withCallerGitHubTokenPrefCache(ctx context.Context) context.Context {
 	return context.WithValue(ctx, callerGitHubTokenPrefCacheKey{}, &callerGitHubTokenPrefCache{})
 }
 
-func (s *Server) agentHasInstallationGitHubTokenPreferenceCached(ctx context.Context, agentID string) (bool, error) {
+func (s *Server) agentHasInstallationGitHubTokenPreferenceCached(ctx context.Context, agentID string) (githubDoors, error) {
 	if agentID == "" {
-		return false, nil
+		return doorsOpen, nil
 	}
 	cache, _ := ctx.Value(callerGitHubTokenPrefCacheKey{}).(*callerGitHubTokenPrefCache)
 	if cache != nil {
@@ -436,7 +436,7 @@ func (s *Server) agentHasInstallationGitHubTokenPreferenceCached(ctx context.Con
 		}
 		cache.mu.Unlock()
 	}
-	usesInst, err := s.agentHasClosedGitHubTokenDoors(ctx, agentID)
+	usesInst, err := s.agentGitHubDoors(ctx, agentID)
 	if cache != nil {
 		cache.mu.Lock()
 		if cache.entries == nil {
@@ -471,14 +471,14 @@ func (s *Server) installationAgentCrossAgentDenied(ctx context.Context, identity
 	if usesInstallationGitHubToken(target) {
 		return false, false, ""
 	}
-	callerInst, err := s.agentHasInstallationGitHubTokenPreferenceCached(ctx, agentIdent.ID())
+	callerDoors, err := s.agentHasInstallationGitHubTokenPreferenceCached(ctx, agentIdent.ID())
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return true, false, "installation github token caller record not found"
 		}
 		return true, true, "installation github token caller lookup failed: " + err.Error()
 	}
-	if callerInst {
+	if callerDoors.closed() {
 		return true, false, "installation-only agent may not attach to or control non-installation peer agent"
 	}
 	return false, false, ""
