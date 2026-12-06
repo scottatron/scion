@@ -129,17 +129,6 @@ func isBlockedGitHubUserOAuthSecret(secretType, name, target string) bool {
 	return secretType == store.SecretTypeFile && api.IsBlockedInstallationGitHubCredentialFileTarget(target)
 }
 
-// withoutUserOAuthBlockedEnvVars omits env vars blocked for "user" agents.
-func withoutUserOAuthBlockedEnvVars(envVars []store.EnvVar) []store.EnvVar {
-	out := make([]store.EnvVar, 0, len(envVars))
-	for _, ev := range envVars {
-		if !isBlockedGitHubUserOAuthKey(ev.Key) {
-			out = append(out, ev)
-		}
-	}
-	return out
-}
-
 // deliverUserGitHubToken is deliverGitHubToken's "user" branch (contract
 // §7.3): it strips every other GitHub token door, resolves the origin user's
 // ghu_ through the broker and injects it as GITHUB_TOKEN. Any failure aborts
