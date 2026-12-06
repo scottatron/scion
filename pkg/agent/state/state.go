@@ -774,6 +774,14 @@ const (
 	// sciontool sets it, from a harness signal; a dead harness is
 	// PhaseError instead. Displayed as "harness error".
 	ActivityHarnessError Activity = "harness_error"
+
+	// ActivityGitHubAuthRequired means the agent's per-user GitHub token was
+	// cut off (the origin user disconnected GitHub or must reauthorize):
+	// sciontool removed the token, stopped the harness pane and waits for a
+	// higher github_token_generation and a successful refresh-token call to
+	// resume. The phase stays running. Only sciontool sets it. Displayed as
+	// "Connect GitHub to continue".
+	ActivityGitHubAuthRequired Activity = "github_auth_required"
 )
 
 // ExitReason describes why an agent process terminated. Unlike Activity
@@ -875,6 +883,7 @@ var allActivities = []Activity{
 	ActivityOffline,
 	ActivityCrashed,
 	ActivityHarnessError,
+	ActivityGitHubAuthRequired,
 }
 
 // Activities returns a copy of all valid Activity values.
@@ -916,7 +925,7 @@ func (a Activity) Validate() error {
 func (a Activity) IsSticky() bool {
 	switch a {
 	case ActivityWaitingForInput, ActivityBlocked, ActivityIdle, ActivityCompleted, ActivityLimitsExceeded, ActivityCrashed,
-		ActivityHarnessError:
+		ActivityHarnessError, ActivityGitHubAuthRequired:
 		return true
 	}
 	return false
@@ -1028,7 +1037,8 @@ func (a Activity) IsTerminal() bool {
 func (a Activity) ImpliesRunning() bool {
 	switch a {
 	case ActivityWorking, ActivityThinking, ActivityExecuting,
-		ActivityWaitingForInput, ActivityBlocked, ActivityIdle, ActivityCompleted, ActivityHarnessError:
+		ActivityWaitingForInput, ActivityBlocked, ActivityIdle, ActivityCompleted, ActivityHarnessError,
+		ActivityGitHubAuthRequired:
 		return true
 	}
 	return false
