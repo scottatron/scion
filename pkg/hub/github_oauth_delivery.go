@@ -17,6 +17,7 @@ package hub
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strconv"
 	"time"
 
@@ -187,4 +188,78 @@ func (d *HTTPAgentDispatcher) deliverUserGitHubToken(
 		d.log.Debug(operation+": injected user GitHub token", "agent_id", agent.ID, "generation", tok.Generation)
 	}
 	return resolvedSecrets, asNeededKeys, nil
+}
+
+// validGitHubTokenPreferenceInput reports whether v is an accepted create
+// input value for githubToken ("" means omitted).
+func validGitHubTokenPreferenceInput(v string) bool {
+	switch v {
+	case "", DispatchAgentGitHubTokenInstallation, DispatchAgentGitHubTokenUserPreferred, DispatchAgentGitHubTokenUser:
+		return true
+	}
+	return false
+}
+
+// githubOAuthConnectedStatus returns nil when userID has a connected grant,
+// else the 409 error carrying its status (unconnected | reauth_required).
+func (s *Server) githubOAuthConnectedStatus(ctx context.Context, userID string) error {
+	st := s.githubOAuthStore()
+	if st == nil || userID == "" {
+		return &githubAuthRequiredError{Status: "unconnected"}
+	}
+	row, err := st.GetUserGitHubOAuth(ctx, userID)
+	if err != nil {
+		if errors.Is(err, store.ErrNotFound) {
+			return &githubAuthRequiredError{Status: "unconnected"}
+		}
+		return err
+	}
+	switch row.Status {
+	case store.GitHubOAuthStatusConnected:
+		return nil
+	case store.GitHubOAuthStatusReauthRequired:
+		return &githubAuthRequiredError{Status: store.GitHubOAuthStatusReauthRequired}
+	}
+	return &githubAuthRequiredError{Status: "unconnected"}
+}
+
+// writeGitHubAuthRequired answers 409 github_auth_required.
+func writeGitHubAuthRequired(w http.ResponseWriter, e *githubAuthRequiredError) {
+	writeError(w, http.StatusConflict, ErrCodeGitHubAuthRequired, "Connect GitHub to continue", e.Details())
+}
+
+// githubUserDefaultEligible reports whether an omitted githubToken defaults
+// to "user" for origin on project (contract §8.1): OAuth configured, origin
+// a human, project on the configured GitHub host, status connected.
+func (s *Server) githubUserDefaultEligible(ctx context.Context, origin string, project *store.Project) bool {
+	if origin == "" || project == nil {
+		return false
+	}
+	if _, herr := s.githubOAuthReady(); herr != nil {
+		return false
+	}
+	u, err := s.store.GetUser(ctx, origin)
+	if err != nil || !u.IsHumanKind() {
+		return false
+	}
+	if !personalTokenHostAllowed(project.GitRemote, s.personalTokenGitHubHost()) {
+		return false
+	}
+	return s.githubOAuthConnectedStatus(ctx, origin) == nil
+}
+
+// parentAgentUsesUserGitHubToken reports whether the creating principal is an
+// agent carrying GitHubTokenPreference == "user".
+func (s *Server) parentAgentUsesUserGitHubToken(ctx context.Context, auth FireAuthority) (bool, error) {
+	if auth.PrincipalKind != store.DelegationPrincipalAgent {
+		return false, nil
+	}
+	if auth.agent != nil {
+		return usesUserOAuthGitHubToken(auth.agent), nil
+	}
+	a, err := s.store.GetAgent(ctx, auth.PrincipalID)
+	if err != nil {
+		return false, err
+	}
+	return usesUserOAuthGitHubToken(a), nil
 }

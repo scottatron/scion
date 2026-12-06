@@ -638,6 +638,11 @@ type CreateAgentRequest struct {
 	// and before dispatch; never copied into AppliedConfig, CreateInputs, logs
 	// or audit payloads.
 	Secrets []AgentSecretInput `json:"secrets,omitempty"`
+
+	// GitHubToken selects the GitHub token delivery preference: "user" (per-user
+	// OAuth ghu_ via the Hub broker) or "user_preferred". Omitted lets the Hub
+	// default it (contract §8.1). Immutable after creation.
+	GitHubToken string `json:"githubToken,omitempty"`
 }
 
 // GCPIdentityAssignment specifies GCP identity configuration for agent creation.
@@ -2203,6 +2208,12 @@ func (s *Server) createAgentInProject(
 		ctx = withManagedAgentCreate(ctx)
 	}
 
+	if req.GitHubToken == DispatchAgentGitHubTokenInstallation || !validGitHubTokenPreferenceInput(req.GitHubToken) {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			fmt.Sprintf("unsupported githubToken %q (supported: %s, %s)", req.GitHubToken, DispatchAgentGitHubTokenUser, DispatchAgentGitHubTokenUserPreferred), nil)
+		return
+	}
+
 	// The request's template, before any persistence or the existing-agent
 	// handling below: a template name or ID, never a host directory or a
 	// remote source (templateRefAllowed). Defaults are checked where they
@@ -2313,6 +2324,14 @@ func (s *Server) createAgentInProject(
 			parentGitHubTokenPref = DispatchAgentGitHubTokenInstallation
 			roleLadder = roleLadderInstallation
 			tokenSource = tokenSourceParentPreference
+		} else if parentAgent, perr := s.store.GetAgent(ctx, agentIdent.ID()); perr != nil {
+			slog.Warn("Agent create refused: failed to verify parent GitHub token preference",
+				"parent_agent_id", agentIdent.ID(), "error", perr)
+			writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
+				"Could not verify parent agent GitHub token preference; retry", nil)
+			return
+		} else if usesUserOAuthGitHubToken(parentAgent) {
+			parentGitHubTokenPref = DispatchAgentGitHubTokenUser
 		}
 		effectiveMax := projectMax
 		if parentUsesInst {
@@ -2850,6 +2869,30 @@ func (s *Server) createAgentInProject(
 		agent.AppliedConfig.GitHubTokenPreference = DispatchAgentGitHubTokenInstallation
 		if agent.AppliedConfig.CreateInputs != nil {
 			agent.AppliedConfig.CreateInputs.GitHubTokenPreference = DispatchAgentGitHubTokenInstallation
+		}
+	} else {
+		pref := req.GitHubToken
+		if parentGitHubTokenPref == DispatchAgentGitHubTokenUser {
+			pref = DispatchAgentGitHubTokenUser
+		} else if pref == "" && s.githubUserDefaultEligible(ctx, resolveOriginUserID(agent), project) {
+			pref = DispatchAgentGitHubTokenUser
+		}
+		if pref == DispatchAgentGitHubTokenUser {
+			if err := s.githubOAuthConnectedStatus(ctx, resolveOriginUserID(agent)); err != nil {
+				var ae *githubAuthRequiredError
+				if errors.As(err, &ae) {
+					writeGitHubAuthRequired(w, ae)
+				} else {
+					writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Could not verify GitHub connection; retry", nil)
+				}
+				return
+			}
+		}
+		if pref != "" {
+			agent.AppliedConfig.GitHubTokenPreference = pref
+			if agent.AppliedConfig.CreateInputs != nil {
+				agent.AppliedConfig.CreateInputs.GitHubTokenPreference = pref
+			}
 		}
 	}
 
