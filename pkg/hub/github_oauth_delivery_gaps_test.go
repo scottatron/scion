@@ -15,9 +15,9 @@
 package hub
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
-	"bytes"
 	"net/http"
 	"net/http/httptest"
 	"testing"
