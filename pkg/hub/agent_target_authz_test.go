@@ -599,6 +599,30 @@ func TestInstallationAgent_CrossAgentAttachAndLifecycleRefused(t *testing.T) {
 		assert.NotEqual(t, http.StatusForbidden, rec.Code, "start on own child must pass authz: %s", rec.Body.String())
 	})
 
+	t.Run("user_oauth_caller_allowed_on_user_peer_refused_on_open_peer", func(t *testing.T) {
+		f := bypassAgentsSetup(t)
+		markEdgeBackfillComplete(t, f.store)
+		addProjectEdge(t, f.store, store.DelegationPrincipalUser, f.owner.ID, f.caller.ID, f.proj.ID)
+
+		f.caller.AppliedConfig = &store.AgentAppliedConfig{GitHubTokenPreference: DispatchAgentGitHubTokenUser}
+		require.NoError(t, f.store.UpdateAgent(ctx, f.caller))
+		f.child.AppliedConfig = &store.AgentAppliedConfig{GitHubTokenPreference: DispatchAgentGitHubTokenUser}
+		require.NoError(t, f.store.UpdateAgent(ctx, f.child))
+		f.sibling.AppliedConfig = &store.AgentAppliedConfig{Env: map[string]string{"GITHUB_TOKEN": "ghp_peer_pat"}}
+		require.NoError(t, f.store.UpdateAgent(ctx, f.sibling))
+		connectFixtureBroker(t, f, f.sibling)
+		connectFixtureBroker(t, f, f.child)
+
+		rec := f.asAgent(t, http.MethodPost, "/api/v1/agents/"+f.sibling.ID+"/exec", map[string]any{"command": []string{"env"}}, scopes...)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "user caller exec on open peer: %s", rec.Body.String())
+
+		rec = f.asAgent(t, http.MethodPost, "/api/v1/agents/"+f.child.ID+"/exec", map[string]any{"command": []string{"env"}}, scopes...)
+		assert.NotEqual(t, http.StatusForbidden, rec.Code, "user caller exec on own user child must pass authz: %s", rec.Body.String())
+
+		rec = f.asAgent(t, http.MethodPost, "/api/v1/agents/"+f.child.ID+"/start", nil, scopes...)
+		assert.NotEqual(t, http.StatusForbidden, rec.Code, "user caller start on own user child must pass authz: %s", rec.Body.String())
+	})
+
 	t.Run("user_preferred_caller_unchanged", func(t *testing.T) {
 		f := bypassAgentsSetup(t)
 		markEdgeBackfillComplete(t, f.store)
