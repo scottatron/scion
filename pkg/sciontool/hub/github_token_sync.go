@@ -57,7 +57,10 @@ type GitHubTokenSyncer struct {
 	mu       sync.Mutex
 	local    int64
 	observed int64
-	kick     chan struct{}
+	// cutoffGen is the observed generation a cutoff was already applied for;
+	// it keeps the same generation from refreshing again until it advances.
+	cutoffGen int64
+	kick      chan struct{}
 }
 
 // NewGitHubTokenSyncer returns a syncer whose local generation is seeded from
@@ -85,7 +88,7 @@ func (s *GitHubTokenSyncer) ObserveGeneration(gen int64) {
 	if gen > s.observed {
 		s.observed = gen
 	}
-	need := s.observed > s.local
+	need := s.observed > s.local && s.observed > s.cutoffGen
 	s.mu.Unlock()
 	if need {
 		select {
@@ -98,7 +101,13 @@ func (s *GitHubTokenSyncer) ObserveGeneration(gen int64) {
 func (s *GitHubTokenSyncer) stale() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.observed > s.local
+	return s.observed > s.local && s.observed > s.cutoffGen
+}
+
+func (s *GitHubTokenSyncer) markCutoff() {
+	s.mu.Lock()
+	s.cutoffGen = s.observed
+	s.mu.Unlock()
 }
 
 // accept applies gen if it is not lower than the local generation, reporting
@@ -306,6 +315,7 @@ func (c *Client) runGitHubTokenRefresh(ctx context.Context, config *GitHubTokenR
 			var re *GitHubRefreshError
 			if errors.As(err, &re) && re.IsCutoff() {
 				fails = 0
+				s.markCutoff()
 				if !disconnected {
 					disconnected = true
 					config.cutoff(ctx)
