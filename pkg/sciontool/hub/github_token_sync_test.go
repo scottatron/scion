@@ -262,3 +262,19 @@ func TestNextGitHubRefreshAt(t *testing.T) {
 	assert.False(t, at.After(hi))
 	assert.WithinDuration(t, time.Now().Add(time.Minute), NextGitHubRefreshAt(time.Now().Add(time.Minute), true), time.Second)
 }
+
+func TestSyncGitIdentity_RefusesSymlinkAndOversize(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "secret")
+	require.NoError(t, os.WriteFile(secret, []byte("root-only"), 0o600))
+	link := filepath.Join(dir, ".gitconfig")
+	require.NoError(t, os.Symlink(secret, link))
+	id := &GitHubGitIdentity{Name: "A", Email: "a@example.com"}
+	require.Error(t, SyncGitIdentity(link, id, 0, 0))
+	got, _ := os.ReadFile(secret)
+	assert.Equal(t, "root-only", string(got), "symlink target must be untouched")
+
+	big := filepath.Join(dir, "big")
+	require.NoError(t, os.WriteFile(big, make([]byte, maxGitconfigSize+1), 0o644))
+	require.Error(t, SyncGitIdentity(big, id, 0, 0))
+}

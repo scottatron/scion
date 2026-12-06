@@ -28,6 +28,6 @@ func harnessPanePID(context.Context, int, int) (int, error) {
 }
 
 // killProcessTree is unsupported off unix.
-func killProcessTree(context.Context, int) error {
+func killProcessTree(context.Context, int, int) error {
 	return fmt.Errorf("stopping the harness pane: %w on this platform", errors.ErrUnsupported)
 }

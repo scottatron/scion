@@ -13,6 +13,7 @@ import (
 	"time"
 
 	state "github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 )
 
 const (
@@ -31,6 +32,8 @@ const (
 	// refreshed; jitter is added on top of it so agents do not refresh in step.
 	userTokenRefreshLead   = 110 * time.Minute
 	userTokenRefreshJitter = 5 * time.Minute
+
+	maxGitconfigSize = 1 << 20
 
 	githubRefreshBackoffBase = 30 * time.Second
 	githubRefreshBackoffMax  = 5 * time.Minute
@@ -163,7 +166,9 @@ func SyncGitIdentity(path string, id *GitHubGitIdentity, uid, gid int) error {
 	if id == nil || (id.Name == "" && id.Email == "") {
 		return nil
 	}
-	existing, err := os.ReadFile(path)
+	// init runs this as root against a file the agent owns: never follow a
+	// symlink, refuse non-regular files and bound the read.
+	existing, err := dirfd.ReadFileNoFollow(path, maxGitconfigSize)
 	if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
