@@ -39,12 +39,53 @@ const MetricGitHubOAuthRefresh = "scion_hub_github_oauth_refresh_total"
 // commit failure after the exchange never delivers a token the Hub cannot
 // refresh again: the row is moved to reauth_required instead.
 func (s *Server) UserGitHubAccessToken(ctx context.Context, userID string) (string, error) {
+	t, err := s.EnsureFreshUserGitHubToken(ctx, userID)
+	if err != nil {
+		return "", err
+	}
+	return t.Token, nil
+}
+
+// GitIdentity is the git author identity of a connected GitHub account.
+type GitIdentity struct {
+	Name         string `json:"name"`
+	Email        string `json:"email"`
+	GitHubLogin  string `json:"github_login"`
+	GitHubUserID int64  `json:"github_user_id"`
+}
+
+// UserGitHubToken is a delivered ghu_ access token with its grant metadata.
+// Token is held in memory only; the refresh token is never exposed.
+type UserGitHubToken struct {
+	Token      string
+	ExpiresAt  time.Time
+	Generation int64
+	Identity   GitIdentity
+}
+
+func gitIdentityFromRow(row *store.UserGitHubOAuth) GitIdentity {
+	name := row.DisplayName
+	if name == "" {
+		name = row.GitHubLogin
+	}
+	return GitIdentity{Name: name, Email: row.NoreplyEmail, GitHubLogin: row.GitHubLogin, GitHubUserID: row.GitHubUserID}
+}
+
+// EnsureFreshUserGitHubToken returns a usable ghu_ access token for userID
+// plus its expiry, the row generation it belongs to and the git identity,
+// rotating the grant (grant_type=refresh_token) when under
+// githubOAuthRefreshThreshold of lifetime remains. Rotation runs under the
+// per-user lock (in-process mutex plus the Postgres advisory lock), and the
+// rotated pair is persisted before any token is returned, so a crash or
+// commit failure after the exchange never delivers a token the Hub cannot
+// refresh again: the row is moved to reauth_required instead.
+func (s *Server) EnsureFreshUserGitHubToken(ctx context.Context, userID string) (*UserGitHubToken, error) {
 	cfg, herr := s.githubOAuthReady()
 	if herr != nil {
-		return "", ErrGitHubOAuthNotConfigured
+		return nil, ErrGitHubOAuthNotConfigured
 	}
 	st := s.githubOAuthStore()
-	var access string
+	var out *UserGitHubToken
 	err := s.githubOAuthLocker().withLock(ctx, userID, func(ctx context.Context) error {
 		row, err := st.GetUserGitHubOAuth(ctx, userID)
 		if err != nil {
@@ -70,17 +111,17 @@ func (s *Server) UserGitHubAccessToken(ctx context.Context, userID string) (stri
 		}
 		if row.AccessTokenExpiresAt.After(now.Add(githubOAuthRefreshThreshold)) {
 			oauthMetrics.inc(MetricGitHubOAuthRefresh, "not_needed")
-			access = current
+			out = &UserGitHubToken{Token: current, ExpiresAt: *row.AccessTokenExpiresAt, Generation: row.Generation, Identity: gitIdentityFromRow(row)}
 			return nil
 		}
 		if row.RefreshTokenEnc == "" || row.RefreshTokenExpiresAt == nil || !row.RefreshTokenExpiresAt.After(now) {
 			return s.markReauthRequired(ctx, row, "refresh_token_expired")
 		}
-		g, _, rerr := s.rotateLocked(ctx, cfg, row, store.GitHubOAuthStatusConnected)
+		g, gen, rerr := s.rotateLocked(ctx, cfg, row, store.GitHubOAuthStatusConnected)
 		switch {
 		case rerr == nil:
 			oauthMetrics.inc(MetricGitHubOAuthRefresh, "rotated")
-			access = g.Access
+			out = &UserGitHubToken{Token: g.Access, ExpiresAt: g.AccessExp, Generation: gen, Identity: gitIdentityFromRow(row)}
 			return nil
 		case errors.Is(rerr, errBadRefreshToken):
 			oauthMetrics.inc(MetricGitHubOAuthRefreshFailure, "bad_refresh_token")
@@ -106,9 +147,9 @@ func (s *Server) UserGitHubAccessToken(ctx context.Context, userID string) (stri
 		oauthMetrics.inc(MetricGitHubOAuthRefresh, "busy")
 	}
 	if err != nil {
-		return "", err
+		return nil, err
 	}
-	return access, nil
+	return out, nil
 }
 
 // markReauthRequired moves a connected row to reauth_required, wiping its

@@ -2490,7 +2490,7 @@ func (s *Server) agentListSecrets(w http.ResponseWriter, r *http.Request, agentI
 				if m.SecretType == store.SecretTypeInternal {
 					continue
 				}
-				if usesInstallationGitHubToken(facts.Agent) &&
+				if usesClosedGitHubTokenDoors(facts.Agent) &&
 					isBlockedInstallationGitHubSecret(m.SecretType, m.Name, m.Target) {
 					continue
 				}
@@ -2549,7 +2549,7 @@ func (s *Server) agentListSecrets(w http.ResponseWriter, r *http.Request, agentI
 					if m.SecretType == store.SecretTypeInternal {
 						continue
 					}
-					if usesInstallationGitHubToken(facts.Agent) &&
+					if usesClosedGitHubTokenDoors(facts.Agent) &&
 						isBlockedInstallationGitHubSecret(m.SecretType, m.Name, m.Target) {
 						continue
 					}

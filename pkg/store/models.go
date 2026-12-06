@@ -758,7 +758,7 @@ func (ac *AgentAppliedConfig) ResponseView(canAttach bool) *AgentAppliedConfig {
 	view.GatheredAsNeededKeys = nil
 	view.InlineConfig = redactInlineConfigForResponse(ac.InlineConfig, canAttach)
 	view.CreateInputs = redactCreateInputsForResponse(ac.CreateInputs, canAttach)
-	if ac.GitHubTokenPreference == GitHubTokenPreferenceInstallation {
+	if ac.GitHubTokenPreference == GitHubTokenPreferenceInstallation || ac.GitHubTokenPreference == "user" {
 		stripBlockedInstallationGitHubEnv(view.InlineConfig)
 		if view.CreateInputs != nil {
 			stripBlockedInstallationGitHubEnv(view.CreateInputs.InlineConfig)
@@ -932,7 +932,7 @@ func (ac AgentAppliedConfig) MarshalJSON() ([]byte, error) {
 	if !ac.envResponseVisible {
 		out.Env = nil
 	} else if len(out.Env) > 0 {
-		installationOnly := ac.GitHubTokenPreference == GitHubTokenPreferenceInstallation
+		installationOnly := ac.GitHubTokenPreference == GitHubTokenPreferenceInstallation || ac.GitHubTokenPreference == "user"
 		filtered := make(map[string]string, len(out.Env))
 		for k, v := range out.Env {
 			if isRedactedResponseEnvKey(k, installationOnly) {

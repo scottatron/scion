@@ -16,6 +16,7 @@ package hub
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -68,7 +69,21 @@ type CredentialInjectionRunResult struct {
 	// projectBoundTokens holds all non-empty OwnProjectToken values in
 	// deterministic injector registration order.
 	projectBoundTokens []string
+	// fatalErr is the first injector error that must abort the dispatch
+	// (see dispatchFatalError).
+	fatalErr error
 }
+
+// dispatchFatalError marks an injector error that must fail the dispatch
+// rather than be logged and skipped (e.g. a user-mode GitHub token that
+// cannot be delivered must never degrade to starting without credentials).
+type dispatchFatalError interface {
+	error
+	FailsDispatch()
+}
+
+// Err returns the first dispatch-aborting injector error, or nil.
+func (r CredentialInjectionRunResult) Err() error { return r.fatalErr }
 
 // ProjectBoundTokens returns all non-empty own-project tokens reported by
 // registered injectors, in deterministic registration order. Callers in neutral
@@ -96,7 +111,8 @@ func (r CredentialInjectionRunResult) ProjectBoundTokens() []string {
 //     verbatim).
 //   - The runner performs no rollback: on a non-nil error it logs a warning,
 //     discards any OwnProjectToken returned by that injector, continues running
-//     remaining injectors, and never blocks the agent dispatch.
+//     remaining injectors, and never blocks the agent dispatch, unless the
+//     error is a dispatchFatalError, which the caller turns into a failed dispatch.
 type CredentialInjector interface {
 	source.CredentialInjectorMeta
 	Inject(ctx context.Context, d *HTTPAgentDispatcher, req *CredentialInjectionRequest) (source.CredentialInjectionResult, error)
@@ -204,6 +220,10 @@ func (r *credentialInjectorRegistry) Run(ctx context.Context, d *HTTPAgentDispat
 		provider := strings.TrimSpace(inj.Provider())
 		res, err := inj.Inject(ctx, d, req)
 		if err != nil {
+			var fatal dispatchFatalError
+			if errors.As(err, &fatal) && result.fatalErr == nil {
+				result.fatalErr = err
+			}
 			if d != nil && d.log != nil {
 				var projectID, agentID string
 				if req.Agent != nil {
