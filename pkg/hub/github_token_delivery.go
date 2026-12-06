@@ -450,7 +450,8 @@ func (s *Server) agentHasInstallationGitHubTokenPreferenceCached(ctx context.Con
 // installationAgentCrossAgentDenied reports whether an agent caller using
 // GitHubTokenPreference == "installation" must be refused ActionAttach,
 // ActionLifecycle, or cross-agent env views on target because target does not
-// also carry GitHubTokenPreference == "installation" (Stage 2 §5.1a).
+// also carry GitHubTokenPreference == "installation" (Stage 2 §5.1a). A
+// "user" OAuth caller is likewise limited to "user" peers.
 //
 // Own descendants inherit "installation" at create time and are unaffected.
 // Lookup errors fail closed: store.ErrNotFound (deleted caller) returns
@@ -467,7 +468,8 @@ func (s *Server) installationAgentCrossAgentDenied(ctx context.Context, identity
 	if target != nil && target.ID == agentIdent.ID() {
 		return false, false, ""
 	}
-	if usesInstallationGitHubToken(target) {
+	targetDoors := githubDoorsFor(target)
+	if targetDoors == doorsInstallation {
 		return false, false, ""
 	}
 	callerDoors, err := s.agentHasInstallationGitHubTokenPreferenceCached(ctx, agentIdent.ID())
@@ -477,8 +479,11 @@ func (s *Server) installationAgentCrossAgentDenied(ctx context.Context, identity
 		}
 		return true, true, "installation github token caller lookup failed: " + err.Error()
 	}
-	if callerDoors.closed() {
-		return true, false, "installation-only agent may not attach to or control non-installation peer agent"
+	// A closed-door caller may only reach peers in the same GitHub token
+	// mode: installation callers keep §5.1a, and "user" callers may still
+	// control their own "user" descendants (which inherit the preference).
+	if callerDoors.closed() && callerDoors != targetDoors {
+		return true, false, "GitHub-token-restricted agent may not attach to or control a peer agent in a different GitHub token mode"
 	}
 	return false, false, ""
 }
