@@ -1,0 +1,410 @@
+package hub
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"math/rand"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	state "github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+)
+
+const (
+	// EnvGitHubTokenGeneration seeds the agent's local per-user GitHub token
+	// generation.
+	EnvGitHubTokenGeneration = "SCION_GITHUB_TOKEN_GENERATION"
+
+	// GitHubTokenTypeUser marks a refresh reply carrying a per-user OAuth token.
+	GitHubTokenTypeUser = "user"
+
+	// GitHubAuthRequiredMessage is the status message shown while the agent's
+	// GitHub access is cut off.
+	GitHubAuthRequiredMessage = "Connect GitHub to continue"
+
+	// userTokenRefreshLead is how long before expiry an 8h user token is
+	// refreshed; jitter is added on top of it so agents do not refresh in step.
+	userTokenRefreshLead   = 110 * time.Minute
+	userTokenRefreshJitter = 5 * time.Minute
+
+	githubRefreshBackoffBase = 30 * time.Second
+	githubRefreshBackoffMax  = 5 * time.Minute
+)
+
+// HarnessRotator restarts the harness so it picks up a rotated GitHub token.
+// The default is a no-op; the harness wrapper implements the respawn.
+type HarnessRotator interface {
+	RotateGitHubToken(ctx context.Context) error
+}
+
+// PaneStopper stops the active harness pane when GitHub access is cut off.
+type PaneStopper interface {
+	StopHarnessPane(ctx context.Context) error
+}
+
+// ActivityReporter reports the agent's activity and message. An empty
+// activity clears a previously reported github_auth_required activity.
+type ActivityReporter func(ctx context.Context, activity state.Activity, message string)
+
+// GitHubTokenSyncer tracks the agent's local GitHub token generation and
+// turns observed generation bumps into refreshes.
+type GitHubTokenSyncer struct {
+	mu       sync.Mutex
+	local    int64
+	observed int64
+	kick     chan struct{}
+}
+
+// NewGitHubTokenSyncer returns a syncer whose local generation is seeded from
+// SCION_GITHUB_TOKEN_GENERATION.
+func NewGitHubTokenSyncer() *GitHubTokenSyncer {
+	s := &GitHubTokenSyncer{kick: make(chan struct{}, 1)}
+	if v, err := strconv.ParseInt(strings.TrimSpace(os.Getenv(EnvGitHubTokenGeneration)), 10, 64); err == nil {
+		s.local, s.observed = v, v
+	}
+	return s
+}
+
+// LocalGeneration returns the generation of the token currently delivered.
+func (s *GitHubTokenSyncer) LocalGeneration() int64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.local
+}
+
+// ObserveGeneration records a generation reported by a heartbeat reply. A
+// generation above the local one triggers a single refresh; concurrent
+// triggers coalesce.
+func (s *GitHubTokenSyncer) ObserveGeneration(gen int64) {
+	s.mu.Lock()
+	if gen > s.observed {
+		s.observed = gen
+	}
+	need := s.observed > s.local
+	s.mu.Unlock()
+	if need {
+		select {
+		case s.kick <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (s *GitHubTokenSyncer) stale() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.observed > s.local
+}
+
+// accept applies gen if it is not lower than the local generation, reporting
+// whether it advanced and whether the reply should be used at all.
+func (s *GitHubTokenSyncer) accept(gen int64) (use, advanced bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if gen < s.local {
+		return false, false
+	}
+	advanced = gen > s.local
+	s.local = gen
+	if gen > s.observed {
+		s.observed = gen
+	}
+	return true, advanced
+}
+
+// NextGitHubRefreshAt returns when a token expiring at expiry should next be
+// refreshed. User tokens refresh 110m before expiry plus up to 5m of jitter,
+// floored at now+1m; installation tokens refresh 10m before expiry.
+func NextGitHubRefreshAt(expiry time.Time, userToken bool) time.Time {
+	now := time.Now()
+	var at time.Time
+	if userToken {
+		at = expiry.Add(-userTokenRefreshLead).Add(time.Duration(rand.Int63n(int64(userTokenRefreshJitter))))
+	} else {
+		at = expiry.Add(-10 * time.Minute)
+	}
+	if at.Before(now.Add(time.Minute)) {
+		at = now.Add(time.Minute)
+	}
+	return at
+}
+
+func githubRefreshBackoff(fails int, retryAfter time.Duration) time.Duration {
+	d := githubRefreshBackoffBase
+	for i := 1; i < fails && d < githubRefreshBackoffMax; i++ {
+		d *= 2
+	}
+	if d > githubRefreshBackoffMax {
+		d = githubRefreshBackoffMax
+	}
+	if retryAfter > d {
+		d = retryAfter
+	}
+	return d
+}
+
+// SyncGitIdentity sets user.name and user.email in the [user] section of the
+// git config at path, preserving the rest of the file, via an atomic write.
+func SyncGitIdentity(path string, id *GitHubGitIdentity, uid, gid int) error {
+	if id == nil || (id.Name == "" && id.Email == "") {
+		return nil
+	}
+	existing, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	out := setGitUserSection(string(existing), id.Name, id.Email)
+	if out == string(existing) {
+		return nil
+	}
+	return WriteFileNoFollowChown(path, []byte(out), 0644, uid, gid)
+}
+
+func gitConfigValue(s string) string {
+	s = strings.NewReplacer("\n", " ", "\r", " ").Replace(s)
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(s) + `"`
+}
+
+func setGitUserSection(content, name, email string) string {
+	lines := strings.Split(strings.TrimSuffix(content, "\n"), "\n")
+	if content == "" {
+		lines = nil
+	}
+	isHeader := func(l string) bool {
+		t := strings.TrimSpace(l)
+		return strings.HasPrefix(t, "[") && strings.Contains(t, "]")
+	}
+	isUser := func(l string) bool {
+		t := strings.ToLower(strings.TrimSpace(l))
+		return strings.HasPrefix(t, "[user]")
+	}
+	keyOf := func(l string) string {
+		t := strings.TrimSpace(l)
+		if i := strings.IndexAny(t, " \t="); i > 0 {
+			return strings.ToLower(t[:i])
+		}
+		return strings.ToLower(t)
+	}
+	want := map[string]string{}
+	if name != "" {
+		want["name"] = name
+	}
+	if email != "" {
+		want["email"] = email
+	}
+
+	var out []string
+	inUser, seenUser := false, false
+	done := map[string]bool{}
+	flush := func() {
+		for _, k := range []string{"name", "email"} {
+			if v, ok := want[k]; ok && !done[k] {
+				out = append(out, "\t"+k+" = "+gitConfigValue(v))
+				done[k] = true
+			}
+		}
+	}
+	for _, l := range lines {
+		if isHeader(l) {
+			if inUser {
+				flush()
+			}
+			inUser = isUser(l)
+			if inUser {
+				seenUser = true
+			}
+			out = append(out, l)
+			continue
+		}
+		if inUser {
+			k := keyOf(l)
+			if v, ok := want[k]; ok && (k == "name" || k == "email") {
+				if !done[k] {
+					out = append(out, "\t"+k+" = "+gitConfigValue(v))
+					done[k] = true
+				}
+				continue
+			}
+		}
+		out = append(out, l)
+	}
+	if inUser {
+		flush()
+	}
+	if !seenUser {
+		out = append(out, "[user]")
+		flush()
+	}
+	return strings.Join(out, "\n") + "\n"
+}
+
+// defaultGitconfigPath is $HOME/.gitconfig, "" when HOME is unset.
+func defaultGitconfigPath() string {
+	if h := os.Getenv("HOME"); h != "" {
+		return filepath.Join(h, ".gitconfig")
+	}
+	return ""
+}
+
+// runGitHubTokenRefresh is the refresh loop shared by installation and user tokens.
+func (c *Client) runGitHubTokenRefresh(ctx context.Context, config *GitHubTokenRefreshConfig, s *GitHubTokenSyncer, timeout time.Duration) {
+	var timerC <-chan time.Time
+	var timer *time.Timer
+	arm := func(at time.Time) {
+		if timer != nil {
+			timer.Stop()
+		}
+		d := time.Until(at)
+		if d < 0 {
+			d = 0
+		}
+		timer = time.NewTimer(d)
+		timerC = timer.C
+	}
+	disarm := func() {
+		if timer != nil {
+			timer.Stop()
+		}
+		timerC = nil
+	}
+	defer disarm()
+
+	if config.WaitForKick {
+		if s.stale() {
+			arm(time.Now())
+		}
+	} else {
+		arm(config.RefreshAt)
+	}
+
+	fails := 0
+	disconnected := false
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-timerC:
+			timerC = nil
+		case <-s.kick:
+			// During error backoff the armed timer decides when to retry.
+			if !s.stale() || fails > 0 {
+				continue
+			}
+			disarm()
+		}
+
+		refreshCtx, cancel := context.WithTimeout(ctx, timeout)
+		res, err := c.RefreshGitHubTokenFull(refreshCtx)
+		cancel()
+
+		if err != nil {
+			var re *GitHubRefreshError
+			if errors.As(err, &re) && re.IsCutoff() {
+				fails = 0
+				if !disconnected {
+					disconnected = true
+					config.cutoff(ctx)
+				}
+				// Nothing to retry until a heartbeat shows a newer generation.
+				disarm()
+				continue
+			}
+			if config.OnError != nil {
+				config.OnError(err)
+			}
+			fails++
+			var ra time.Duration
+			if re != nil {
+				ra = re.RetryAfter
+			}
+			arm(time.Now().Add(githubRefreshBackoff(fails, ra)))
+			continue
+		}
+
+		use, advanced := s.accept(res.Generation)
+		if !use {
+			// A refresh that raced a newer generation: keep what we have.
+			fails++
+			arm(time.Now().Add(githubRefreshBackoff(fails, 0)))
+			continue
+		}
+		fails = 0
+		config.apply(ctx, res, advanced || disconnected)
+		wasDisconnected := disconnected
+		disconnected = false
+		if wasDisconnected && config.ReportActivity != nil {
+			config.ReportActivity(ctx, "", "")
+		}
+		if config.OnRefreshed != nil {
+			config.OnRefreshed(res.Token, res.ExpiresAt)
+		}
+
+		if s.stale() {
+			arm(time.Now())
+			continue
+		}
+		arm(NextGitHubRefreshAt(res.ExpiresAt, res.TokenType == GitHubTokenTypeUser))
+	}
+}
+
+// apply delivers a fresh token: files, in-process env, git identity and, when
+// rotate is set, the harness rotation hook.
+func (config *GitHubTokenRefreshConfig) apply(ctx context.Context, res *GitHubTokenRefreshResult, rotate bool) {
+	if config.TokenPath != "" {
+		if err := WriteGitHubTokenFile(config.TokenPath, res.Token, config.ChownUID, config.ChownGID); err != nil {
+			config.onError(fmt.Errorf("failed to write GitHub token file: %w", err))
+		} else if err := WriteGitHubTokenExpiry(config.TokenPath, res.ExpiresAt, config.ChownUID, config.ChownGID); err != nil {
+			config.onError(fmt.Errorf("failed to write GitHub token expiry file: %w", err))
+		}
+	}
+	_ = os.Setenv("GITHUB_TOKEN", res.Token)
+
+	if res.GitIdentity != nil {
+		path := config.GitconfigPath
+		if path == "" {
+			path = defaultGitconfigPath()
+		}
+		if path != "" {
+			if err := SyncGitIdentity(path, res.GitIdentity, config.ChownUID, config.ChownGID); err != nil {
+				config.onError(fmt.Errorf("failed to sync git identity: %w", err))
+			}
+		}
+	}
+	if rotate && config.Rotator != nil {
+		if err := config.Rotator.RotateGitHubToken(ctx); err != nil {
+			config.onError(fmt.Errorf("harness rotation failed: %w", err))
+		}
+	}
+}
+
+// cutoff removes the delivered token, stops the harness pane and reports
+// github_auth_required.
+func (config *GitHubTokenRefreshConfig) cutoff(ctx context.Context) {
+	if config.TokenPath != "" {
+		_ = os.Remove(config.TokenPath)
+		_ = os.Remove(GitHubTokenExpiryPath(config.TokenPath))
+	}
+	_ = os.Unsetenv("GITHUB_TOKEN")
+	if config.PaneStopper != nil {
+		if err := config.PaneStopper.StopHarnessPane(ctx); err != nil {
+			config.onError(fmt.Errorf("failed to stop harness pane: %w", err))
+		}
+	}
+	if config.ReportActivity != nil {
+		config.ReportActivity(ctx, state.ActivityGitHubAuthRequired, GitHubAuthRequiredMessage)
+	}
+	if config.OnCutoff != nil {
+		config.OnCutoff()
+	}
+}
+
+func (config *GitHubTokenRefreshConfig) onError(err error) {
+	if config.OnError != nil {
+		config.OnError(err)
+	}
+}
