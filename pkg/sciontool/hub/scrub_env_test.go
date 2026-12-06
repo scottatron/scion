@@ -53,6 +53,7 @@ var unscrubbedClientEnv = map[string]string{
 	"transportauth.EnvMetadataMode":      "token request setting; used only once a Hub endpoint is set",
 	"EnvGitHubAppEnabled":                "GitHub token setting; unrelated to reaching a Hub",
 	"EnvGitHubTokenExpiry":               "GitHub token setting; unrelated to reaching a Hub",
+	"EnvGitHubTokenGeneration":           "GitHub token setting; unrelated to reaching a Hub",
 	"EnvGitHubTokenPath":                 "GitHub token setting; unrelated to reaching a Hub",
 	"EnvUserGitHubToken":                 "GitHub token setting; unrelated to reaching a Hub",
 }
