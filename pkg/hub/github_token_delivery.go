@@ -24,7 +24,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
-	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -184,7 +183,7 @@ func (githubCredentialInjector) Inject(
 //     (authorizeBrokerMaterial refuses non-user identities); defence in depth]):
 //     Server.listSecrets, Server.handleProjectSecrets, Server.handleBrokerSecrets
 //     (handlers_env_secrets.go) -> check callerAgentUsesInstallationGitHubToken
-//     (fail-closed), omit blocked secrets via withoutInstallationBlockedSecrets
+//     (fail-closed), omit blocked secrets via githubDoors.withoutBlockedSecrets
 //     (isBlockedInstallationGitHubSecret).
 //   - Cross-agent observation and control (ActionAttach, ActionLifecycle, and
 //     response env visibility):
@@ -482,39 +481,6 @@ func (s *Server) installationAgentCrossAgentDenied(ctx context.Context, identity
 		return true, false, "installation-only agent may not attach to or control non-installation peer agent"
 	}
 	return false, false, ""
-}
-
-// withoutInstallationBlockedEnvVars omits env vars whose key is blocked for
-// installation-only agents.
-func withoutInstallationBlockedEnvVars(envVars []store.EnvVar) []store.EnvVar {
-	if len(envVars) == 0 {
-		return envVars
-	}
-	out := make([]store.EnvVar, 0, len(envVars))
-	for _, ev := range envVars {
-		if isBlockedInstallationGitHubEnvKey(ev.Key) {
-			continue
-		}
-		out = append(out, ev)
-	}
-	return out
-}
-
-// withoutInstallationBlockedSecrets omits secret metadata whose Name or Target
-// (including file-type gh/git credential paths) is blocked for
-// installation-only agents.
-func withoutInstallationBlockedSecrets(metas []secret.SecretMeta) []secret.SecretMeta {
-	if len(metas) == 0 {
-		return metas
-	}
-	out := make([]secret.SecretMeta, 0, len(metas))
-	for _, m := range metas {
-		if isBlockedInstallationGitHubSecret(m.SecretType, m.Name, m.Target) {
-			continue
-		}
-		out = append(out, m)
-	}
-	return out
 }
 
 // hasGitHubMintProjectForHeadless reports whether the hub dispatcher can
