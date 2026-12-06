@@ -189,7 +189,7 @@ const (
 // check-7 Detail string (Decision.Reason verbatim; "" for user scope, which
 // makes no such decision).
 func (s *Server) selectRuntimeMaterial(ctx context.Context, ident AgentIdentity, facts *TargetFacts, scope, key string, decisionCache *projectDecisionCache) (item ItemResult, value *secret.SecretWithValue, permission, detail string) {
-	installationOnly := facts != nil && usesInstallationGitHubToken(facts.Agent)
+	installationOnly := facts != nil && usesClosedGitHubTokenDoors(facts.Agent)
 	if installationOnly && isBlockedInstallationGitHubEnvKey(key) {
 		switch scope {
 		case store.ScopeAgent:

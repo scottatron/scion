@@ -15,6 +15,8 @@
 package hub
 
 import (
+	"context"
+	"errors"
 	"strings"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -27,7 +29,7 @@ const DispatchAgentGitHubTokenUser = "user"
 
 // githubOAuthReservedKeyPrefix is a reserved namespace that no user, project
 // or agent secret/env may occupy (like webhook_endpoint.).
-const githubOAuthReservedKeyPrefix = "github_oauth." //nolint:unused // staged for Task 5 delivery/secret block list
+const githubOAuthReservedKeyPrefix = "github_oauth."
 
 // isBlockedGitHubUserOAuthKey reports whether key must never be delivered
 // from user/project/config storage, nor read back by an agent, when the
@@ -35,7 +37,7 @@ const githubOAuthReservedKeyPrefix = "github_oauth." //nolint:unused // staged f
 // isBlockedInstallationGitHubEnvKey. It applies to "user" agents only:
 // installation agents keep isBlockedInstallationGitHubEnvKey unchanged so a
 // stored COPILOT_GITHUB_TOKEN keeps working for them.
-func isBlockedGitHubUserOAuthKey(key string) bool { //nolint:unused // staged for Task 5 delivery/secret block list
+func isBlockedGitHubUserOAuthKey(key string) bool {
 	if isBlockedInstallationGitHubEnvKey(key) {
 		return true
 	}
@@ -53,4 +55,28 @@ func isBlockedGitHubUserOAuthKey(key string) bool { //nolint:unused // staged fo
 // (ghu_) GitHub tokens from the Hub broker.
 func usesUserOAuthGitHubToken(agent *store.Agent) bool {
 	return agentGitHubTokenPreference(agent) == DispatchAgentGitHubTokenUser
+}
+
+// usesClosedGitHubTokenDoors reports whether the agent's GitHub credentials may
+// come only from the Hub (installation or per-user OAuth delivery), so every
+// stored/user-supplied GitHub token door is closed for it.
+func usesClosedGitHubTokenDoors(agent *store.Agent) bool {
+	return usesInstallationGitHubToken(agent) || usesUserOAuthGitHubToken(agent)
+}
+
+// agentHasClosedGitHubTokenDoors is the tri-state store-backed form of
+// usesClosedGitHubTokenDoors; any lookup failure is returned so callers fail
+// closed.
+func (s *Server) agentHasClosedGitHubTokenDoors(ctx context.Context, agentID string) (bool, error) {
+	if agentID == "" {
+		return false, nil
+	}
+	if s == nil || s.store == nil {
+		return false, errors.New("store unavailable")
+	}
+	ag, err := s.store.GetAgent(ctx, agentID)
+	if err != nil {
+		return false, err
+	}
+	return usesClosedGitHubTokenDoors(ag), nil
 }

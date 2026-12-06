@@ -73,7 +73,7 @@ func (s *Server) redactAgentConfigsForResponse(ac *store.AgentAppliedConfig, pc 
 	if !s.heldEditsEnabled() {
 		pc = nil
 	}
-	installationOnly := ac != nil && ac.GitHubTokenPreference == DispatchAgentGitHubTokenInstallation
+	installationOnly := ac != nil && (ac.GitHubTokenPreference == DispatchAgentGitHubTokenInstallation || ac.GitHubTokenPreference == DispatchAgentGitHubTokenUser)
 	return redactAppliedConfigEnvForResponse(ac, canAttach), pc.ResponseViewForGitHubPolicy(canAttach, installationOnly)
 }
 

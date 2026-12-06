@@ -384,7 +384,7 @@ func (s *Server) callerAgentUsesInstallationGitHubToken(w http.ResponseWriter, c
 	if agentIdent == nil {
 		return false, true
 	}
-	usesInst, err := s.agentHasInstallationGitHubTokenPreference(ctx, agentIdent.ID())
+	usesInst, err := s.agentHasClosedGitHubTokenDoors(ctx, agentIdent.ID())
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			slog.Warn("Refusing material read: calling agent record no longer exists",
@@ -436,7 +436,7 @@ func (s *Server) agentHasInstallationGitHubTokenPreferenceCached(ctx context.Con
 		}
 		cache.mu.Unlock()
 	}
-	usesInst, err := s.agentHasInstallationGitHubTokenPreference(ctx, agentID)
+	usesInst, err := s.agentHasClosedGitHubTokenDoors(ctx, agentID)
 	if cache != nil {
 		cache.mu.Lock()
 		if cache.entries == nil {

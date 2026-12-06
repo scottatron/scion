@@ -4390,7 +4390,7 @@ func isTerminalAgentPhase(phase string) bool {
 // env-gather key slice when agent uses installation-only GitHub tokens so the
 // failure check and the returned EnvGatherResponse agree on the same needs set.
 func filterInstallationEnvGatherKeys(agent *store.Agent, keys []string) []string {
-	if !usesInstallationGitHubToken(agent) || len(keys) == 0 {
+	if !usesClosedGitHubTokenDoors(agent) || len(keys) == 0 {
 		return keys
 	}
 	out := make([]string, 0, len(keys))
@@ -4412,7 +4412,7 @@ func (s *Server) buildEnvGatherResponse(ctx context.Context, agent *store.Agent,
 	// TZ is never gathered: never forward it to the CLI as a need, even if
 	// an older broker reported one the dispatcher did not already remove.
 	takeTZGatherNeed(brokerReqs)
-	installationOnly := usesInstallationGitHubToken(agent)
+	installationOnly := usesClosedGitHubTokenDoors(agent)
 
 	resp := &EnvGatherResponse{
 		AgentID:   agent.ID,
