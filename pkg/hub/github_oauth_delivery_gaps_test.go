@@ -15,11 +15,9 @@
 package hub
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
-	"net/http/httptest"
 	"testing"
 	"time"
 
@@ -210,34 +208,14 @@ func TestUserModeDispatch_UnconnectedAndReauthFailClosed(t *testing.T) {
 
 func TestUserModeCreate_UnconnectedIs409(t *testing.T) {
 	e := newGHOAuthEnv(t)
-	u, err := e.st.GetUser(context.Background(), e.user.ID)
-	require.NoError(t, err)
-	u.Role = store.UserRoleAdmin
-	require.NoError(t, e.st.UpdateUser(context.Background(), u))
-	e.user = u
-	p := &store.Project{ID: api.NewUUID(), Name: "um-create", Slug: "um-create-" + api.NewUUID()[:8]}
-	require.NoError(t, e.st.CreateProject(context.Background(), p))
-	grantProjectAccessOnly(t, e.st, e.user.ID, p.ID)
+	p := setupCreateAgentProject(t, e.st)
 
-	rec := postAsUser(t, e, http.MethodPost, "/api/v1/agents",
+	// The default test principal has no GitHub connection.
+	rec := doRequest(t, e.srv, http.MethodPost, "/api/v1/agents",
 		map[string]any{"name": "um-new", "projectId": p.ID, "githubToken": "user"})
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 	assert.Equal(t, "github_auth_required", oauthErrCode(t, rec))
 	assert.NotContains(t, rec.Body.String(), "ghs_")
-}
-
-func postAsUser(t *testing.T, e *ghOAuthEnv, method, path string, body any) *httptest.ResponseRecorder {
-	t.Helper()
-	tok, _, _, err := e.srv.userTokenService.GenerateTokenPair(e.user.ID, e.user.Email, e.user.DisplayName, e.user.Role, ClientTypeWeb)
-	require.NoError(t, err)
-	b, err := json.Marshal(body)
-	require.NoError(t, err)
-	req := httptest.NewRequest(method, path, bytes.NewReader(b))
-	req.Header.Set("Authorization", "Bearer "+tok)
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	e.srv.Handler().ServeHTTP(rec, req)
-	return rec
 }
 
 func TestUserModeDispatch_LineageAndActiveOriginChecked(t *testing.T) {
@@ -274,7 +252,13 @@ func TestUserModeDispatch_LineageAndActiveOriginChecked(t *testing.T) {
 func TestUserModeCreate_ChildOfNonUserParentCannotBecomeUser(t *testing.T) {
 	e := newGHOAuthEnv(t)
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
-	parent := newAgentWithPref(t, e, "", []string{e.user.ID})
+	p := setupCreateAgentProject(t, e.st)
+	parent := &store.Agent{
+		ID: api.NewUUID(), Slug: "legacy-parent", Name: "legacy-parent", ProjectID: p.ID,
+		CreatedBy: e.user.ID, Ancestry: []string{e.user.ID},
+		AppliedConfig: &store.AgentAppliedConfig{},
+	}
+	require.NoError(t, e.st.CreateAgent(context.Background(), parent))
 	tok := e.srv.generateRecordedAgentToken(t, parent.ID, parent.ProjectID, []AgentTokenScope{ScopeAgentCreate}, []string{e.user.ID})
 	rec := doRequestWithAgentToken(t, e.srv, http.MethodPost, "/api/v1/agents",
 		map[string]any{"name": "kid", "projectId": parent.ProjectID, "githubToken": "user"}, tok)
