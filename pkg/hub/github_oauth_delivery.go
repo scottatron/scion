@@ -263,3 +263,61 @@ func (s *Server) parentAgentUsesUserGitHubToken(ctx context.Context, auth FireAu
 	}
 	return usesUserOAuthGitHubToken(a), nil
 }
+
+// handleUserGitHubTokenRefresh serves refresh-token for a "user" agent: the
+// origin user's broker-managed ghu_ token (contract §7). It never mints an
+// installation token and never returns the stored refresh token.
+func (s *Server) handleUserGitHubTokenRefresh(w http.ResponseWriter, r *http.Request, agent *store.Agent, ident AgentIdentity) {
+	ctx := r.Context()
+	origin := resolveOriginUserID(agent)
+	if origin == "" || ident.OriginUserID() != origin {
+		Forbidden(w)
+		return
+	}
+	// Every ancestor must itself be a user-mode agent (lineage check).
+	if len(agent.Ancestry) > 1 {
+		for _, aid := range agent.Ancestry[1:] {
+			anc, err := s.store.GetAgent(ctx, aid)
+			if err != nil || !usesUserOAuthGitHubToken(anc) {
+				Forbidden(w)
+				return
+			}
+		}
+	}
+	u, err := s.store.GetUser(ctx, origin)
+	if err != nil || u == nil || u.Status != store.UserStatusActive {
+		Forbidden(w)
+		return
+	}
+
+	tok, err := s.EnsureFreshUserGitHubToken(ctx, origin)
+	if err != nil {
+		w.Header().Set("Cache-Control", "no-store")
+		switch {
+		case errors.Is(err, ErrGitHubDisconnected):
+			writeError(w, http.StatusUnauthorized, "github_auth_disconnected", "GitHub is not connected", nil)
+		case errors.Is(err, ErrGitHubReauthRequired):
+			writeError(w, http.StatusUnauthorized, "github_reauth_required", "GitHub reauthorization required", nil)
+		case errors.Is(err, ErrGitHubRefreshFailed):
+			writeError(w, http.StatusBadGateway, "github_refresh_failed", "GitHub token refresh failed", nil)
+		case errors.Is(err, ErrGitHubOAuthMisconfigured):
+			writeError(w, http.StatusBadGateway, "github_oauth_misconfigured", "GitHub OAuth is misconfigured", nil)
+		case errors.Is(err, ErrGitHubOAuthBusy):
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusServiceUnavailable, "github_oauth_busy", "GitHub token refresh busy", nil)
+		case errors.Is(err, ErrGitHubOAuthNotConfigured):
+			writeError(w, http.StatusServiceUnavailable, "github_oauth_not_configured", "GitHub OAuth is not configured", nil)
+		default:
+			writeError(w, http.StatusServiceUnavailable, "github_token_unavailable", "GitHub token unavailable", nil)
+		}
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, map[string]interface{}{
+		"token":        tok.Token,
+		"expires_at":   tok.ExpiresAt.UTC().Format(time.RFC3339),
+		"token_type":   "user",
+		"generation":   tok.Generation,
+		"git_identity": tok.Identity,
+	})
+}

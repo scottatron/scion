@@ -2169,6 +2169,11 @@ func (s *Server) handleAgentGitHubTokenRefresh(w http.ResponseWriter, r *http.Re
 		return
 	}
 
+	if usesUserOAuthGitHubToken(agent) {
+		s.handleUserGitHubTokenRefresh(w, r, agent, agentIdent)
+		return
+	}
+
 	project, err := s.store.GetProject(ctx, agent.ProjectID)
 	if err != nil {
 		writeErrorFromErr(w, err, "")
