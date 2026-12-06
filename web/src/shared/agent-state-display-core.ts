@@ -122,6 +122,15 @@ export const ACTIVITY_DISPLAY: Record<AgentActivity, StateDisplay> = {
     pulse: false,
     label: 'harness error',
   },
+  // The per-user GitHub token is disconnected or needs reauthorization; the
+  // user must reconnect GitHub for the agent to continue.
+  github_auth_required: {
+    emoji: '🔑',
+    icon: 'key',
+    variant: 'warning',
+    pulse: false,
+    label: 'Connect GitHub to continue',
+  },
   stalled: { emoji: '⏳', icon: 'hourglass-bottom', variant: 'warning', pulse: false },
   offline: { emoji: '📡', icon: 'wifi-off', variant: 'neutral', pulse: false },
 };
