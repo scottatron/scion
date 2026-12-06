@@ -1,0 +1,264 @@
+package hub
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	state "github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+type fakeGitHubHub struct {
+	mu         sync.Mutex
+	gen        int64
+	refreshes  int32
+	mode       string // "ok", "disconnected", "unauthorized", "503"
+	tokenCount int
+	srv        *httptest.Server
+}
+
+func newFakeGitHubHub(t *testing.T, gen int64) *fakeGitHubHub {
+	f := &fakeGitHubHub{gen: gen, mode: "ok"}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/agents/agent-1/status", func(w http.ResponseWriter, r *http.Request) {
+		f.mu.Lock()
+		g := f.gen
+		f.mu.Unlock()
+		_ = json.NewEncoder(w).Encode(map[string]any{"github_token_generation": g})
+	})
+	mux.HandleFunc("/api/v1/agents/agent-1/refresh-token", func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&f.refreshes, 1)
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		switch f.mode {
+		case "disconnected":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"code":"github_auth_disconnected","message":"x"}}`))
+		case "unauthorized":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"error":{"code":"unauthorized","message":"x"}}`))
+		case "503":
+			w.Header().Set("Retry-After", "120")
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			f.tokenCount++
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"token":      fmt.Sprintf("tok-%d", f.tokenCount),
+				"expires_at": time.Now().Add(8 * time.Hour).UTC().Format(time.RFC3339),
+				"token_type": "user",
+				"generation": f.gen,
+				"git_identity": map[string]any{
+					"name": "Octo Cat", "email": "octo@example.com",
+					"github_login": "octo", "github_user_id": 7,
+				},
+			})
+		}
+	})
+	f.srv = httptest.NewServer(mux)
+	t.Cleanup(f.srv.Close)
+	return f
+}
+
+func (f *fakeGitHubHub) set(gen int64, mode string) {
+	f.mu.Lock()
+	f.gen, f.mode = gen, mode
+	f.mu.Unlock()
+}
+
+type recRotator struct{ n int32 }
+
+func (r *recRotator) RotateGitHubToken(context.Context) error { atomic.AddInt32(&r.n, 1); return nil }
+
+type recStopper struct{ n int32 }
+
+func (r *recStopper) StopHarnessPane(context.Context) error { atomic.AddInt32(&r.n, 1); return nil }
+
+type activityLog struct {
+	mu  sync.Mutex
+	log []string
+}
+
+func (a *activityLog) report(_ context.Context, act state.Activity, msg string) {
+	a.mu.Lock()
+	a.log = append(a.log, string(act)+"|"+msg)
+	a.mu.Unlock()
+}
+
+func (a *activityLog) snapshot() []string {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]string(nil), a.log...)
+}
+
+type syncHarness struct {
+	f       *fakeGitHubHub
+	c       *Client
+	syn     *GitHubTokenSyncer
+	rot     *recRotator
+	stop    *recStopper
+	act     *activityLog
+	token   string
+	gitconf string
+}
+
+func startSyncHarness(t *testing.T, startGen int64) *syncHarness {
+	t.Helper()
+	t.Setenv(EnvGitHubTokenGeneration, fmt.Sprint(startGen))
+	t.Setenv("GITHUB_TOKEN", "seed")
+	dir := t.TempDir()
+	h := &syncHarness{
+		f:       newFakeGitHubHub(t, startGen),
+		rot:     &recRotator{},
+		stop:    &recStopper{},
+		act:     &activityLog{},
+		token:   filepath.Join(dir, "github-token"),
+		gitconf: filepath.Join(dir, ".gitconfig"),
+	}
+	require.NoError(t, os.WriteFile(h.gitconf, []byte("[core]\n\teditor = vi\n[user]\n\tname = Old\n"), 0o644))
+	require.NoError(t, WriteGitHubTokenFile(h.token, "seed", 0, 0))
+	h.c = NewClientWithConfig(h.f.srv.URL, "hub-token", "agent-1")
+	h.syn = NewGitHubTokenSyncer()
+	ctx, cancel := context.WithCancel(context.Background())
+	t.Cleanup(cancel)
+	h.c.StartGitHubTokenRefresh(ctx, &GitHubTokenRefreshConfig{
+		WaitForKick:    true,
+		Syncer:         h.syn,
+		TokenPath:      h.token,
+		GitconfigPath:  h.gitconf,
+		Rotator:        h.rot,
+		PaneStopper:    h.stop,
+		ReportActivity: h.act.report,
+	})
+	h.c.StartHeartbeat(ctx, &HeartbeatConfig{
+		Interval:           10 * time.Millisecond,
+		OnGitHubGeneration: h.syn.ObserveGeneration,
+	})
+	return h
+}
+
+func TestGitHubSync_GenerationBumpRefreshesOnce(t *testing.T) {
+	h := startSyncHarness(t, 1)
+	time.Sleep(100 * time.Millisecond)
+	assert.EqualValues(t, 0, atomic.LoadInt32(&h.f.refreshes), "same generation must not refresh")
+
+	h.f.set(2, "ok")
+	require.Eventually(t, func() bool { return atomic.LoadInt32(&h.rot.n) == 1 }, 3*time.Second, 10*time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	assert.EqualValues(t, 1, atomic.LoadInt32(&h.f.refreshes))
+	assert.EqualValues(t, 1, atomic.LoadInt32(&h.rot.n))
+
+	assert.Equal(t, "tok-1", ReadGitHubTokenFile(h.token))
+	assert.Equal(t, "tok-1", os.Getenv("GITHUB_TOKEN"))
+	for _, p := range []string{h.token, GitHubTokenExpiryPath(h.token)} {
+		fi, err := os.Stat(p)
+		require.NoError(t, err)
+		assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	}
+	gc, _ := os.ReadFile(h.gitconf)
+	assert.Contains(t, string(gc), "editor = vi")
+	assert.Contains(t, string(gc), `name = "Octo Cat"`)
+	assert.Contains(t, string(gc), `email = "octo@example.com"`)
+	assert.Equal(t, 1, strings.Count(string(gc), "name ="))
+}
+
+func TestGitHubSync_CutoffAndRecovery(t *testing.T) {
+	h := startSyncHarness(t, 1)
+	h.f.set(2, "disconnected")
+	require.Eventually(t, func() bool { return atomic.LoadInt32(&h.stop.n) == 1 }, 3*time.Second, 10*time.Millisecond)
+
+	_, err := os.Stat(h.token)
+	assert.True(t, os.IsNotExist(err))
+	_, err = os.Stat(GitHubTokenExpiryPath(h.token))
+	assert.True(t, os.IsNotExist(err))
+	_, set := os.LookupEnv("GITHUB_TOKEN")
+	assert.False(t, set)
+	assert.Equal(t, []string{string(state.ActivityGitHubAuthRequired) + "|" + GitHubAuthRequiredMessage}, h.act.snapshot())
+
+	// Heartbeats keep flowing: the GitHub-auth 401 never pauses the write gate.
+	before := h.c.writes.allow()
+	assert.NoError(t, before)
+	time.Sleep(100 * time.Millisecond)
+	assert.EqualValues(t, 1, atomic.LoadInt32(&h.f.refreshes), "no re-refresh while generation unchanged")
+	assert.EqualValues(t, 1, atomic.LoadInt32(&h.stop.n))
+
+	h.f.set(3, "ok")
+	require.Eventually(t, func() bool { return len(h.act.snapshot()) == 2 }, 3*time.Second, 10*time.Millisecond)
+	assert.Equal(t, "tok-1", ReadGitHubTokenFile(h.token))
+	assert.Equal(t, "tok-1", os.Getenv("GITHUB_TOKEN"))
+	assert.EqualValues(t, 1, atomic.LoadInt32(&h.rot.n))
+	assert.Equal(t, "|", h.act.snapshot()[1])
+}
+
+func TestGitHubSync_PlainUnauthorizedDoesNotWipe(t *testing.T) {
+	h := startSyncHarness(t, 1)
+	h.f.set(2, "unauthorized")
+	require.Eventually(t, func() bool { return atomic.LoadInt32(&h.f.refreshes) >= 1 }, 3*time.Second, 10*time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	assert.Equal(t, "seed", ReadGitHubTokenFile(h.token))
+	assert.Equal(t, "seed", os.Getenv("GITHUB_TOKEN"))
+	assert.EqualValues(t, 0, atomic.LoadInt32(&h.stop.n))
+	assert.Empty(t, h.act.snapshot())
+	assert.EqualValues(t, 1, atomic.LoadInt32(&h.f.refreshes), "failures back off rather than retrying per heartbeat")
+}
+
+func TestGitHubSync_Retry503KeepsToken(t *testing.T) {
+	h := startSyncHarness(t, 1)
+	h.f.set(2, "503")
+	require.Eventually(t, func() bool { return atomic.LoadInt32(&h.f.refreshes) >= 1 }, 3*time.Second, 10*time.Millisecond)
+	time.Sleep(100 * time.Millisecond)
+	assert.Equal(t, "seed", ReadGitHubTokenFile(h.token))
+	assert.EqualValues(t, 1, atomic.LoadInt32(&h.f.refreshes))
+	assert.EqualValues(t, 0, atomic.LoadInt32(&h.stop.n))
+}
+
+func TestGitHubSync_LowerGenerationResponseIgnored(t *testing.T) {
+	h := startSyncHarness(t, 5)
+	// Heartbeat reports 6 but the refresh reply carries an older generation.
+	h.syn.ObserveGeneration(6)
+	h.f.set(4, "ok")
+	require.Eventually(t, func() bool { return atomic.LoadInt32(&h.f.refreshes) >= 1 }, 3*time.Second, 10*time.Millisecond)
+	time.Sleep(50 * time.Millisecond)
+	assert.EqualValues(t, 5, h.syn.LocalGeneration())
+	assert.Equal(t, "seed", ReadGitHubTokenFile(h.token))
+	assert.EqualValues(t, 0, atomic.LoadInt32(&h.rot.n))
+}
+
+func TestGitHubSync_InstallationModeUnchanged(t *testing.T) {
+	t.Setenv("GITHUB_TOKEN", "seed")
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"token":"ghs_inst","expires_at":"` + time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `"}`))
+	}))
+	defer srv.Close()
+	c := NewClientWithConfig(srv.URL, "hub-token", "agent-1")
+	rot := &recRotator{}
+	ctx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	defer cancel()
+	path := filepath.Join(t.TempDir(), "tok")
+	gc := filepath.Join(t.TempDir(), ".gitconfig")
+	<-c.StartGitHubTokenRefresh(ctx, &GitHubTokenRefreshConfig{RefreshAt: time.Now(), TokenPath: path, GitconfigPath: gc, Rotator: rot})
+	assert.Equal(t, "ghs_inst", ReadGitHubTokenFile(path))
+	_, err := os.Stat(gc)
+	assert.True(t, os.IsNotExist(err), "installation tokens carry no git identity")
+	assert.EqualValues(t, 0, atomic.LoadInt32(&rot.n))
+}
+
+func TestNextGitHubRefreshAt(t *testing.T) {
+	exp := time.Now().Add(8 * time.Hour)
+	at := NextGitHubRefreshAt(exp, true)
+	lo, hi := exp.Add(-110*time.Minute), exp.Add(-105*time.Minute)
+	assert.False(t, at.Before(lo))
+	assert.False(t, at.After(hi))
+	assert.WithinDuration(t, time.Now().Add(time.Minute), NextGitHubRefreshAt(time.Now().Add(time.Minute), true), time.Second)
+}
