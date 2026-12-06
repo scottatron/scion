@@ -1918,6 +1918,11 @@ func RunInit(args []string, opts InitRunOptions) int {
 					GitconfigPath:  filepath.Join(agentHome, ".gitconfig"),
 					PaneStopper:    newHarnessPaneStopper(targetUID, targetGID),
 					ReportActivity: gitHubAuthActivityReporter(hubClient, statusHandler),
+					OnCutoff: func() {
+						if !shellIsolation {
+							writeEnvFile(agentHome, targetUID, targetGID)
+						}
+					},
 					OnRefreshed: func(newToken string, newExpiry time.Time) {
 						if !shellIsolation {
 							writeEnvFile(agentHome, targetUID, targetGID)
