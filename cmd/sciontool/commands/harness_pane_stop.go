@@ -24,7 +24,8 @@ import (
 type tmuxPanePIDFunc func(ctx context.Context, uid, gid int) (int, error)
 
 // killTreeFunc terminates pid and all its descendants.
-type killTreeFunc func(ctx context.Context, pid int) error
+// uid > 0 restricts the kill to processes owned by that uid.
+type killTreeFunc func(ctx context.Context, pid, uid int) error
 
 // harnessPaneStopper implements hub.PaneStopper by killing the process tree
 // of the scion:agent tmux pane. It leaves the tmux session alive so a later
@@ -46,7 +47,7 @@ func (s *harnessPaneStopper) StopHarnessPane(ctx context.Context) error {
 	if err != nil || pid <= 1 {
 		return nil
 	}
-	return s.kill(ctx, pid)
+	return s.kill(ctx, pid, s.uid)
 }
 
 func parsePanePID(out []byte) (int, error) {

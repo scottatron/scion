@@ -100,10 +100,39 @@ func processDescendants(pid int) []int {
 	return out
 }
 
+// procOwnedBy reports whether pid exists and is owned by uid.
+func procOwnedBy(pid, uid int) bool {
+	fi, err := os.Stat("/proc/" + strconv.Itoa(pid))
+	if err != nil {
+		return false
+	}
+	st, ok := fi.Sys().(*syscall.Stat_t)
+	return ok && int(st.Uid) == uid
+}
+
+// filterOwned keeps the pids owned by uid; with uid <= 0 it keeps all.
+func filterOwned(pids []int, uid int, owned func(pid, uid int) bool) []int {
+	if uid <= 0 {
+		return pids
+	}
+	var out []int
+	for _, p := range pids {
+		if p > 1 && p != os.Getpid() && owned(p, uid) {
+			out = append(out, p)
+		}
+	}
+	return out
+}
+
 // killProcessTree SIGTERMs pid and its descendants, then SIGKILLs any that
-// survive the grace period.
-func killProcessTree(ctx context.Context, pid int) error {
-	pids := append([]int{pid}, processDescendants(pid)...)
+// survive the grace period. init runs as root and pid comes from the
+// agent-controlled tmux server, so with uid > 0 only processes owned by that
+// uid are signalled (descendants come from the /proc parent links of pid).
+func killProcessTree(ctx context.Context, pid, uid int) error {
+	pids := filterOwned(append([]int{pid}, processDescendants(pid)...), uid, procOwnedBy)
+	if len(pids) == 0 {
+		return nil
+	}
 	for _, p := range pids {
 		_ = syscall.Kill(p, syscall.SIGTERM)
 	}
