@@ -57,7 +57,7 @@ type githubUserTokenUnavailableError struct{ cause error }
 func (e *githubUserTokenUnavailableError) Error() string {
 	return "github user token unavailable: " + e.cause.Error()
 }
-func (e *githubUserTokenUnavailableError) Unwrap() error { return e.cause }
+func (e *githubUserTokenUnavailableError) Unwrap() error  { return e.cause }
 func (e *githubUserTokenUnavailableError) FailsDispatch() {}
 
 // githubAuthRequiredFromBrokerErr maps a broker error to the 409 error for
@@ -129,17 +129,6 @@ func isBlockedGitHubUserOAuthSecret(secretType, name, target string) bool {
 	return secretType == store.SecretTypeFile && api.IsBlockedInstallationGitHubCredentialFileTarget(target)
 }
 
-// withoutUserOAuthBlockedEnvVars omits env vars blocked for "user" agents.
-func withoutUserOAuthBlockedEnvVars(envVars []store.EnvVar) []store.EnvVar {
-	out := make([]store.EnvVar, 0, len(envVars))
-	for _, ev := range envVars {
-		if !isBlockedGitHubUserOAuthKey(ev.Key) {
-			out = append(out, ev)
-		}
-	}
-	return out
-}
-
 // deliverUserGitHubToken is deliverGitHubToken's "user" branch (contract
 // §7.3): it strips every other GitHub token door, resolves the origin user's
 // ghu_ through the broker and injects it as GITHUB_TOKEN. Any failure aborts
@@ -155,7 +144,10 @@ func (d *HTTPAgentDispatcher) deliverUserGitHubToken(
 ) ([]ResolvedSecret, []string, error) {
 	resolvedSecrets, asNeededKeys = stripUserOAuthBlockedMaterial(resolvedEnv, envClassifications, resolvedSecrets, asNeededKeys)
 	origin := resolveOriginUserID(agent)
-	if origin == "" || d.userGitHubTokens == nil {
+	if err := verifyUserModeLineage(ctx, d.store, agent); err != nil {
+		return resolvedSecrets, asNeededKeys, &githubUserTokenUnavailableError{cause: err}
+	}
+	if d.userGitHubTokens == nil {
 		return resolvedSecrets, asNeededKeys, &githubUserTokenUnavailableError{cause: ErrGitHubOAuthNotConfigured}
 	}
 	tok, err := d.userGitHubTokens(ctx, origin)
@@ -264,6 +256,37 @@ func (s *Server) parentAgentUsesUserGitHubToken(ctx context.Context, auth FireAu
 	return usesUserOAuthGitHubToken(a), nil
 }
 
+// errUserModeLineage is returned when an agent is not entitled to its origin
+// user's GitHub token: no origin, a non-"user" ancestor, or an inactive origin.
+var errUserModeLineage = errors.New("agent is not entitled to the origin user's GitHub token")
+
+// verifyUserModeLineage is the §7.1 entitlement check shared by refresh-token
+// and the dispatcher: the origin must be set, every ancestor after the origin
+// must itself be a "user"-mode agent, and the origin user must be active.
+// Any lookup failure denies.
+func verifyUserModeLineage(ctx context.Context, st store.Store, agent *store.Agent) error {
+	if st == nil {
+		return errUserModeLineage
+	}
+	origin := resolveOriginUserID(agent)
+	if origin == "" {
+		return errUserModeLineage
+	}
+	if len(agent.Ancestry) > 1 {
+		for _, aid := range agent.Ancestry[1:] {
+			anc, err := st.GetAgent(ctx, aid)
+			if err != nil || !usesUserOAuthGitHubToken(anc) {
+				return errUserModeLineage
+			}
+		}
+	}
+	u, err := st.GetUser(ctx, origin)
+	if err != nil || u == nil || u.Status != store.UserStatusActive {
+		return errUserModeLineage
+	}
+	return nil
+}
+
 // handleUserGitHubTokenRefresh serves refresh-token for a "user" agent: the
 // origin user's broker-managed ghu_ token (contract §7). It never mints an
 // installation token and never returns the stored refresh token.
@@ -274,18 +297,7 @@ func (s *Server) handleUserGitHubTokenRefresh(w http.ResponseWriter, r *http.Req
 		Forbidden(w)
 		return
 	}
-	// Every ancestor must itself be a user-mode agent (lineage check).
-	if len(agent.Ancestry) > 1 {
-		for _, aid := range agent.Ancestry[1:] {
-			anc, err := s.store.GetAgent(ctx, aid)
-			if err != nil || !usesUserOAuthGitHubToken(anc) {
-				Forbidden(w)
-				return
-			}
-		}
-	}
-	u, err := s.store.GetUser(ctx, origin)
-	if err != nil || u == nil || u.Status != store.UserStatusActive {
+	if err := verifyUserModeLineage(ctx, s.store, agent); err != nil {
 		Forbidden(w)
 		return
 	}
