@@ -1549,6 +1549,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 	var tokenRefreshDone <-chan struct{}
 	var ghTokenRefreshCancel context.CancelFunc
 	var ghTokenRefreshDone <-chan struct{}
+	// ghTokenSyncer carries the per-user GitHub token generation between the
+	// heartbeat loop (which observes it) and the refresh loop (which acts).
+	ghTokenSyncer := hub.NewGitHubTokenSyncer()
 	var delegationHelper *delegation.Helper
 	var readyWatchCancel context.CancelFunc
 	var readyWatchDone chan struct{}
@@ -1695,6 +1698,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 				OnSuccess: func() {
 					log.Debug("Heartbeat sent successfully")
 				},
+				OnGitHubGeneration: ghTokenSyncer.ObserveGeneration,
 				// Live work (ptone/scion#7855, ptone/scion#9282): the Hub keeps
 				// an agent with active/uncollected Conduit exec work, an
 				// attached terminal, a tool call in flight, or CPU work from
@@ -1817,7 +1821,8 @@ func RunInit(args []string, opts InitRunOptions) int {
 		}
 
 		// Start GitHub App token refresh loop if enabled
-		if hub.IsGitHubAppEnabled() && hubClient != nil && hubClient.IsConfigured() {
+		_, userTokenMode := os.LookupEnv(hub.EnvGitHubTokenGeneration)
+		if (hub.IsGitHubAppEnabled() || userTokenMode) && hubClient != nil && hubClient.IsConfigured() {
 			tokenPath := hub.GitHubTokenPath()
 
 			// Write the initial token to the token file so consumers can read it.
@@ -1851,8 +1856,12 @@ func RunInit(args []string, opts InitRunOptions) int {
 					if err := hub.WriteGitHubTokenExpiry(tokenPath, ghTokenExpiry, targetUID, targetGID); err != nil {
 						log.Error("Failed to write initial GitHub token expiry file: %v", err)
 					}
-					// Schedule first refresh 10 minutes before expiry (tokens last 1 hour)
+					// Schedule first refresh 10 minutes before expiry (tokens last 1 hour);
+					// per-user tokens last 8 hours and refresh 110 minutes early.
 					ghRefreshAt := ghTokenExpiry.Add(-10 * time.Minute)
+					if userTokenMode {
+						ghRefreshAt = hub.NextGitHubRefreshAt(ghTokenExpiry, true)
+					}
 					if ghRefreshAt.Before(time.Now()) {
 						if time.Now().Before(ghTokenExpiry) {
 							ghRefreshAt = time.Now()
@@ -1870,10 +1879,19 @@ func RunInit(args []string, opts InitRunOptions) int {
 						var ghTokenRefreshCtx context.Context
 						ghTokenRefreshCtx, ghTokenRefreshCancel = context.WithCancel(context.Background())
 						ghTokenRefreshDone = hubClient.StartGitHubTokenRefresh(ghTokenRefreshCtx, &hub.GitHubTokenRefreshConfig{
-							RefreshAt: ghRefreshAt,
-							TokenPath: tokenPath,
-							ChownUID:  targetUID,
-							ChownGID:  targetGID,
+							RefreshAt:      ghRefreshAt,
+							TokenPath:      tokenPath,
+							ChownUID:       targetUID,
+							ChownGID:       targetGID,
+							Syncer:         ghTokenSyncer,
+							GitconfigPath:  filepath.Join(agentHome, ".gitconfig"),
+							PaneStopper:    newHarnessPaneStopper(targetUID, targetGID),
+							ReportActivity: gitHubAuthActivityReporter(hubClient, statusHandler),
+							OnCutoff: func() {
+								if !shellIsolation {
+									writeEnvFile(agentHome, targetUID, targetGID)
+								}
+							},
 							OnRefreshed: func(newToken string, newExpiry time.Time) {
 								log.Info("GitHub token refreshed, new expiry: %s", newExpiry.Format(time.RFC3339))
 								if !shellIsolation {
@@ -1886,6 +1904,29 @@ func RunInit(args []string, opts InitRunOptions) int {
 						})
 					}
 				}
+			} else if userTokenMode {
+				// Started without a token (GitHub not connected): idle until a
+				// heartbeat reports a newer generation.
+				var ghTokenRefreshCtx context.Context
+				ghTokenRefreshCtx, ghTokenRefreshCancel = context.WithCancel(context.Background())
+				ghTokenRefreshDone = hubClient.StartGitHubTokenRefresh(ghTokenRefreshCtx, &hub.GitHubTokenRefreshConfig{
+					WaitForKick:    true,
+					TokenPath:      tokenPath,
+					ChownUID:       targetUID,
+					ChownGID:       targetGID,
+					Syncer:         ghTokenSyncer,
+					GitconfigPath:  filepath.Join(agentHome, ".gitconfig"),
+					PaneStopper:    newHarnessPaneStopper(targetUID, targetGID),
+					ReportActivity: gitHubAuthActivityReporter(hubClient, statusHandler),
+					OnRefreshed: func(newToken string, newExpiry time.Time) {
+						if !shellIsolation {
+							writeEnvFile(agentHome, targetUID, targetGID)
+						}
+					},
+					OnError: func(err error) {
+						log.Error("GitHub token refresh failed: %v", err)
+					},
+				})
 			} else {
 				log.Debug("No GitHub token expiry set, skipping GitHub token refresh loop")
 			}
