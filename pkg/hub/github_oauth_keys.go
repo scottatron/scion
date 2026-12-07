@@ -17,8 +17,8 @@ package hub
 import (
 	"context"
 	"errors"
-	"strings"
 
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
@@ -39,17 +39,7 @@ const githubOAuthReservedKeyPrefix = "github_oauth."
 // installation agents keep isBlockedInstallationGitHubEnvKey unchanged so a
 // stored COPILOT_GITHUB_TOKEN keeps working for them.
 func isBlockedGitHubUserOAuthKey(key string) bool {
-	if isBlockedInstallationGitHubEnvKey(key) {
-		return true
-	}
-	switch key {
-	case "COPILOT_GITHUB_TOKEN",
-		"SCION_GITHUB_APP_CLIENT_SECRET",
-		"GITHUB_APP_CLIENT_SECRET",
-		"GITHUB_CLIENT_SECRET":
-		return true
-	}
-	return strings.HasPrefix(key, githubOAuthReservedKeyPrefix)
+	return api.IsBlockedGitHubUserOAuthEnvKey(key)
 }
 
 // usesUserOAuthGitHubToken reports whether agent receives per-user OAuth
