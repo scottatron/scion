@@ -384,6 +384,13 @@ func (c *Client) runGitHubTokenRefresh(ctx context.Context, config *GitHubTokenR
 					fails++
 					arm(time.Now().Add(githubRefreshBackoff(fails, 0)))
 					continue
+				} else if !config.removeCredentials() {
+					// A reconnect whose apply failed midway may have left a
+					// token on disk while disconnected stayed true.
+					pendingCutoff = true
+					fails++
+					arm(time.Now().Add(githubRefreshBackoff(fails, 0)))
+					continue
 				}
 				fails = 0
 				// Nothing to retry until a heartbeat shows a newer generation.
@@ -480,17 +487,7 @@ func (config *GitHubTokenRefreshConfig) apply(ctx context.Context, res *GitHubTo
 // github_auth_required. It returns false when the pane could not be stopped,
 // so the caller retries.
 func (config *GitHubTokenRefreshConfig) cutoff(ctx context.Context) bool {
-	ok := true
-	if config.TokenPath != "" {
-		// Never follow a symlink as root; only a missing file is fine.
-		for _, path := range []string{config.TokenPath, GitHubTokenExpiryPath(config.TokenPath)} {
-			if _, err := removeFileNoFollow(path); err != nil {
-				config.onError(fmt.Errorf("failed to remove %s: %w", path, err))
-				ok = false
-			}
-		}
-	}
-	_ = os.Unsetenv("GITHUB_TOKEN")
+	ok := config.removeCredentials()
 	// Scrub the sourced env file before any shell or harness is respawned,
 	// or the new shell could reload the old token from it.
 	scrubbed := true
@@ -510,6 +507,23 @@ func (config *GitHubTokenRefreshConfig) cutoff(ctx context.Context) bool {
 	if config.ReportActivity != nil {
 		config.ReportActivity(ctx, state.ActivityGitHubAuthRequired, GitHubAuthRequiredMessage)
 	}
+	return ok
+}
+
+// removeCredentials deletes the token and expiry files and unsets
+// GITHUB_TOKEN. It returns false when a file could not be removed.
+func (config *GitHubTokenRefreshConfig) removeCredentials() bool {
+	ok := true
+	if config.TokenPath != "" {
+		// Never follow a symlink as root; only a missing file is fine.
+		for _, path := range []string{config.TokenPath, GitHubTokenExpiryPath(config.TokenPath)} {
+			if _, err := removeFileNoFollow(path); err != nil {
+				config.onError(fmt.Errorf("failed to remove %s: %w", path, err))
+				ok = false
+			}
+		}
+	}
+	_ = os.Unsetenv("GITHUB_TOKEN")
 	return ok
 }
 

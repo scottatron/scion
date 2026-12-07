@@ -201,6 +201,33 @@ func TestGitHubSync_CutoffAndRecovery(t *testing.T) {
 	assert.Equal(t, "|", h.act.snapshot()[1])
 }
 
+func TestGitHubSync_CutoffRemovesTokenLeftByFailedReconnect(t *testing.T) {
+	oldBase, oldMax := githubRefreshBackoffBase.Load(), githubRefreshBackoffMax.Load()
+	githubRefreshBackoffBase.Store(int64(20 * time.Millisecond))
+	githubRefreshBackoffMax.Store(int64(20 * time.Millisecond))
+	t.Cleanup(func() {
+		githubRefreshBackoffBase.Store(oldBase)
+		githubRefreshBackoffMax.Store(oldMax)
+	})
+	h := startSyncHarness(t, 1)
+	h.f.set(2, "disconnected")
+	require.Eventually(t, func() bool { return atomic.LoadInt32(&h.stop.n) == 1 }, 3*time.Second, 10*time.Millisecond)
+
+	// A directory at the expiry path makes the reconnect write the token and
+	// then fail on the expiry file, leaving the loop disconnected.
+	expiry := GitHubTokenExpiryPath(h.token)
+	require.NoError(t, os.MkdirAll(filepath.Join(expiry, "child"), 0o755))
+	h.f.set(3, "ok")
+	require.Eventually(t, func() bool { return ReadGitHubTokenFile(h.token) == "tok-1" }, 3*time.Second, 10*time.Millisecond)
+
+	h.f.set(4, "disconnected")
+	require.NoError(t, os.RemoveAll(expiry))
+	require.Eventually(t, func() bool {
+		_, err := os.Stat(h.token)
+		return os.IsNotExist(err)
+	}, 5*time.Second, 10*time.Millisecond, "cutoff must remove the token even while already disconnected")
+}
+
 func TestGitHubSync_PlainUnauthorizedDoesNotWipe(t *testing.T) {
 	h := startSyncHarness(t, 1)
 	h.f.set(2, "unauthorized")
