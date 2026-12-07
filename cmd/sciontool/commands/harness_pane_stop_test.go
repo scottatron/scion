@@ -17,6 +17,7 @@ package commands
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 )
 
@@ -34,7 +35,7 @@ func TestHarnessPaneStopper(t *testing.T) {
 	if err := s.StopHarnessPane(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != 5 || got[0] != "respawn-pane" || got[1] != "-k" || got[3] != harnessPaneTarget {
+	if len(got) != 5 || got[0] != "respawn-pane" || got[1] != "-k" || got[3] != harnessPaneTarget || !strings.Contains(got[4], "env -u GITHUB_TOKEN -u GH_TOKEN -u COPILOT_GITHUB_TOKEN") {
 		t.Fatalf("must respawn (not kill) the pane: %v", got)
 	}
 
@@ -43,10 +44,44 @@ func TestHarnessPaneStopper(t *testing.T) {
 		t.Fatalf("missing pane is not an error: %v", err)
 	}
 
-	for _, out := range []string{"", "permission denied", "error: something else"} {
+	for _, out := range []string{"error connecting to /tmp/tmux-1000/default (Permission denied)", "", "permission denied", "error: something else"} {
 		run(out, errors.New("failed"))
 		if err := s.StopHarnessPane(context.Background()); err == nil {
 			t.Fatalf("output %q: tmux failure must be returned so cutoff retries", out)
 		}
+	}
+}
+
+func TestHarnessPaneStopper_ClearsTokenEnvFirst(t *testing.T) {
+	var calls [][]string
+	s := &harnessPaneStopper{tmux: func(_ context.Context, _, _ int, args ...string) ([]byte, error) {
+		calls = append(calls, args)
+		return nil, nil
+	}}
+	if err := s.StopHarnessPane(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	joined := make([]string, len(calls))
+	for i, c := range calls {
+		joined[i] = strings.Join(c[:min(len(c), 5)], " ")
+	}
+	all := strings.Join(joined, "|")
+	for _, want := range []string{"set-environment -g -u GITHUB_TOKEN", "set-environment -t scion -u COPILOT_GITHUB_TOKEN", "set-environment -g -u GH_TOKEN"} {
+		if !strings.Contains(all, want) {
+			t.Errorf("missing %q in %s", want, all)
+		}
+	}
+	if calls[len(calls)-1][0] != "respawn-pane" {
+		t.Fatalf("respawn must come after the env clear: %v", calls)
+	}
+
+	// A failed clear fails the cutoff and skips the respawn.
+	n := 0
+	s.tmux = func(_ context.Context, _, _ int, args ...string) ([]byte, error) {
+		n++
+		return []byte("permission denied"), errors.New("failed")
+	}
+	if err := s.StopHarnessPane(context.Background()); err == nil || n != 1 {
+		t.Fatalf("err=%v calls=%d", err, n)
 	}
 }

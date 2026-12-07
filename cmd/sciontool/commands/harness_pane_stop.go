@@ -47,21 +47,51 @@ func newHarnessPaneStopper(uid, gid int) *harnessPaneStopper {
 // session or server does not exist: nothing is left to stop.
 func isMissingPaneOutput(out []byte) bool {
 	s := string(out)
-	for _, m := range []string{"can't find pane", "can't find window", "can't find session", "no server running", "no sessions", "error connecting to"} {
+	for _, m := range []string{"can't find pane", "can't find window", "can't find session", "no server running", "no sessions"} {
 		if strings.Contains(s, m) {
 			return true
 		}
 	}
-	return false
+	// A socket error only means "no server" when the socket is absent;
+	// "Permission denied" and the like must not be mistaken for it.
+	return strings.Contains(s, "error connecting to") &&
+		(strings.Contains(s, "No such file or directory") || strings.Contains(s, "Connection refused"))
 }
 
 // StopHarnessPane replaces the harness with the placeholder. Only a genuinely
 // missing pane or session is success; any other failure (timeout, exec or
 // permission error) is returned so the cutoff is retried.
 func (s *harnessPaneStopper) StopHarnessPane(ctx context.Context) error {
-	out, err := s.tmux(ctx, s.uid, s.gid, "respawn-pane", "-k", "-t", harnessPaneTarget, githubDisconnectedPlaceholder)
+	// The tmux server inherited the delivered tokens when it started; drop
+	// them from its global and session environments so neither the
+	// placeholder nor a later pane can inherit them. A failed clear fails the
+	// cutoff.
+	for _, name := range githubTokenEnvVars {
+		for _, scope := range [][]string{{"-g"}, {"-t", harnessSessionName}} {
+			args := append(append([]string{"set-environment"}, scope...), "-u", name)
+			if out, err := s.tmux(ctx, s.uid, s.gid, args...); err != nil {
+				if isMissingPaneOutput(out) {
+					return nil
+				}
+				return fmt.Errorf("clearing %s from tmux environment: %w", name, err)
+			}
+		}
+	}
+	out, err := s.tmux(ctx, s.uid, s.gid, "respawn-pane", "-k", "-t", harnessPaneTarget, placeholderCommand())
 	if err == nil || isMissingPaneOutput(out) {
 		return nil
 	}
 	return fmt.Errorf("respawning harness pane with placeholder: %w", err)
+}
+
+// harnessSessionName is the tmux session holding the harness window.
+const harnessSessionName = "scion"
+
+// githubTokenEnvVars are the delivered token variables to strip.
+var githubTokenEnvVars = []string{"GITHUB_TOKEN", "GH_TOKEN", "COPILOT_GITHUB_TOKEN"}
+
+// placeholderCommand runs the placeholder with the token variables unset, in
+// case the pane environment still carries them.
+func placeholderCommand() string {
+	return "exec env -u " + strings.Join(githubTokenEnvVars, " -u ") + " sh -c " + shellQuoteSingle(githubDisconnectedPlaceholder)
 }
