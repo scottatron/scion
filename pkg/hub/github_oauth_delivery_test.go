@@ -203,7 +203,6 @@ func TestUserMode_OAuthHostMismatchFailsClosed(t *testing.T) {
 	e := newGHOAuthEnv(t)
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
 	a := newUserModeAgent(t, e, []string{e.user.ID})
-	e.srv.config.GitHubAppConfig.OAuthAPIBaseURL = "https://api.github.com"
 	e.srv.config.GitHubAppConfig.APIBaseURL = "https://ghes.example.com/api/v3"
 	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.normalizedAppAPIBase}
 
