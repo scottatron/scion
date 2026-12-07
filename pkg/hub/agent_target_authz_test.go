@@ -623,6 +623,21 @@ func TestInstallationAgent_CrossAgentAttachAndLifecycleRefused(t *testing.T) {
 		assert.NotEqual(t, http.StatusForbidden, rec.Code, "user caller start on own user child must pass authz: %s", rec.Body.String())
 	})
 
+	t.Run("user_oauth_caller_refused_on_installation_peer", func(t *testing.T) {
+		f := bypassAgentsSetup(t)
+		markEdgeBackfillComplete(t, f.store)
+		addProjectEdge(t, f.store, store.DelegationPrincipalUser, f.owner.ID, f.caller.ID, f.proj.ID)
+
+		f.caller.AppliedConfig = &store.AgentAppliedConfig{GitHubTokenPreference: DispatchAgentGitHubTokenUser}
+		require.NoError(t, f.store.UpdateAgent(ctx, f.caller))
+		f.sibling.AppliedConfig = &store.AgentAppliedConfig{GitHubTokenPreference: DispatchAgentGitHubTokenInstallation}
+		require.NoError(t, f.store.UpdateAgent(ctx, f.sibling))
+		connectFixtureBroker(t, f, f.sibling)
+
+		rec := f.asAgent(t, http.MethodPost, "/api/v1/agents/"+f.sibling.ID+"/exec", map[string]any{"command": []string{"env"}}, scopes...)
+		assert.Equal(t, http.StatusForbidden, rec.Code, "user caller exec on installation peer: %s", rec.Body.String())
+	})
+
 	t.Run("user_preferred_caller_unchanged", func(t *testing.T) {
 		f := bypassAgentsSetup(t)
 		markEdgeBackfillComplete(t, f.store)
