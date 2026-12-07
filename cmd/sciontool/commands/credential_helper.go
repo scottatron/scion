@@ -193,26 +193,31 @@ func runCredentialHelperIO(in io.Reader, out io.Writer) {
 			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 			defer cancel()
 
-			newToken, newExpiry, err := hubClient.RefreshGitHubToken(ctx)
+			res, err := hubClient.RefreshGitHubTokenFull(ctx)
 			if err != nil {
 				log.Error("credential-helper: on-demand GitHub token refresh failed: %v", err)
 			} else {
-				token = newToken
-				// Write the refreshed token and expiry to the file for future use.
-				// Writing the expiry prevents the next credential-helper invocation
-				// (git often calls twice per push) from redundantly refreshing.
-				// The credential helper runs as the same user that will read
-				// these files, so no ownership change is needed (uid/gid 0
-				// leaves the files owned by the writing process, per
-				// WriteGitHubTokenFile's contract).
-				if writeErr := hub.WriteGitHubTokenFile(tokenPath, newToken, 0, 0); writeErr != nil {
-					log.Error("credential-helper: failed to write token file: %v", writeErr)
+				token = res.Token
+				// User-mode tokens are owned by the init refresh loop, which
+				// commits them under a generation check. A delayed response
+				// written here could overwrite a newer token, so only
+				// installation tokens are cached on disk.
+				if res.TokenType != hub.GitHubTokenTypeUser {
+					// Writing the expiry prevents the next credential-helper invocation
+					// (git often calls twice per push) from redundantly refreshing.
+					// The credential helper runs as the same user that will read
+					// these files, so no ownership change is needed (uid/gid 0
+					// leaves the files owned by the writing process, per
+					// WriteGitHubTokenFile's contract).
+					if writeErr := hub.WriteGitHubTokenFile(tokenPath, res.Token, 0, 0); writeErr != nil {
+						log.Error("credential-helper: failed to write token file: %v", writeErr)
+					}
+					if expiryErr := hub.WriteGitHubTokenExpiry(tokenPath, res.ExpiresAt, 0, 0); expiryErr != nil {
+						log.Error("credential-helper: failed to write token expiry file: %v", expiryErr)
+					}
+					_ = os.Setenv("GITHUB_TOKEN", res.Token)
 				}
-				if expiryErr := hub.WriteGitHubTokenExpiry(tokenPath, newExpiry, 0, 0); expiryErr != nil {
-					log.Error("credential-helper: failed to write token expiry file: %v", expiryErr)
-				}
-				_ = os.Setenv("GITHUB_TOKEN", newToken)
-				log.Debug("credential-helper: on-demand refresh succeeded, expires: %s", newExpiry.Format(time.RFC3339))
+				log.Debug("credential-helper: on-demand refresh succeeded, expires: %s", res.ExpiresAt.Format(time.RFC3339))
 			}
 		}
 	}
