@@ -331,6 +331,13 @@ func normalizeGitHubAPIBase(base string) string {
 	return base
 }
 
+// oauthAPIBase is the normalized API base of the live OAuth instance.
+func (s *Server) oauthAPIBase() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return normalizeGitHubAPIBase(s.config.GitHubAppConfig.OAuthAPIBaseURL)
+}
+
 // brokeredTokenMatchesAppHost reports whether the OAuth broker's GitHub
 // instance is the one the installation API is configured for. A ghu_ is only
 // valid, and only safe to send, to the instance that issued it.
