@@ -712,8 +712,11 @@ const GitHubTokenPreferenceInstallation = "installation"
 // for installation-only agents, the full api.IsBlockedInstallationGitHubEnvKey
 // set is withheld as well. Non-installation agents keep user-typed GH_* keys
 // visible so edit-page echoes do not drop them.
-func isRedactedResponseEnvKey(key string, installationOnly bool) bool {
-	if installationOnly {
+func isRedactedResponseEnvKey(key, githubTokenPref string) bool {
+	switch githubTokenPref {
+	case "user":
+		return api.IsBlockedGitHubUserOAuthEnvKey(key)
+	case GitHubTokenPreferenceInstallation:
 		return api.IsBlockedInstallationGitHubEnvKey(key)
 	}
 	return key == "GITHUB_TOKEN"
@@ -724,12 +727,12 @@ func isRedactedResponseEnvKey(key string, installationOnly bool) bool {
 // only on the freshly copied InlineConfig inside AgentAppliedConfig.ResponseView
 // for installation-only agents so redactInlineConfigForResponse and
 // redactCreateInputsForResponse keep their two-argument canAttach chain.
-func stripBlockedInstallationGitHubEnv(cfg *api.ScionConfig) {
+func stripBlockedGitHubEnv(cfg *api.ScionConfig, githubTokenPref string) {
 	if cfg == nil || len(cfg.Env) == 0 {
 		return
 	}
 	for k := range cfg.Env {
-		if api.IsBlockedInstallationGitHubEnvKey(k) {
+		if isRedactedResponseEnvKey(k, githubTokenPref) {
 			delete(cfg.Env, k)
 		}
 	}
@@ -759,9 +762,9 @@ func (ac *AgentAppliedConfig) ResponseView(canAttach bool) *AgentAppliedConfig {
 	view.InlineConfig = redactInlineConfigForResponse(ac.InlineConfig, canAttach)
 	view.CreateInputs = redactCreateInputsForResponse(ac.CreateInputs, canAttach)
 	if ac.GitHubTokenPreference == GitHubTokenPreferenceInstallation || ac.GitHubTokenPreference == "user" {
-		stripBlockedInstallationGitHubEnv(view.InlineConfig)
+		stripBlockedGitHubEnv(view.InlineConfig, ac.GitHubTokenPreference)
 		if view.CreateInputs != nil {
-			stripBlockedInstallationGitHubEnv(view.CreateInputs.InlineConfig)
+			stripBlockedGitHubEnv(view.CreateInputs.InlineConfig, ac.GitHubTokenPreference)
 		}
 	}
 	return &view
@@ -932,10 +935,10 @@ func (ac AgentAppliedConfig) MarshalJSON() ([]byte, error) {
 	if !ac.envResponseVisible {
 		out.Env = nil
 	} else if len(out.Env) > 0 {
-		installationOnly := ac.GitHubTokenPreference == GitHubTokenPreferenceInstallation || ac.GitHubTokenPreference == "user"
+		pref := ac.GitHubTokenPreference
 		filtered := make(map[string]string, len(out.Env))
 		for k, v := range out.Env {
-			if isRedactedResponseEnvKey(k, installationOnly) {
+			if isRedactedResponseEnvKey(k, pref) {
 				continue
 			}
 			filtered[k] = v

@@ -73,8 +73,11 @@ func (s *Server) redactAgentConfigsForResponse(ac *store.AgentAppliedConfig, pc 
 	if !s.heldEditsEnabled() {
 		pc = nil
 	}
-	installationOnly := ac != nil && (ac.GitHubTokenPreference == DispatchAgentGitHubTokenInstallation || ac.GitHubTokenPreference == DispatchAgentGitHubTokenUser)
-	return redactAppliedConfigEnvForResponse(ac, canAttach), pc.ResponseViewForGitHubPolicy(canAttach, installationOnly)
+	pref := ""
+	if ac != nil {
+		pref = ac.GitHubTokenPreference
+	}
+	return redactAppliedConfigEnvForResponse(ac, canAttach), pc.ResponseViewForGitHubPolicy(canAttach, pref)
 }
 
 // canViewAgentEnv answers the same access-level question as
