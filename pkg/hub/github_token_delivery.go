@@ -279,10 +279,10 @@ func checkBrokerGitHubTokenInstallationOnlyCapability(broker *store.RuntimeBroke
 	return &brokerLacksGitHubTokenInstallationOnlyError{broker: name}
 }
 
-// gateGitHubTokenInstallationOnly enforces that installation-only agents are
-// only dispatched to brokers advertising Capabilities.GitHubTokenInstallationOnly.
+// gateGitHubTokenInstallationOnly enforces that installation-only and "user"
+// OAuth agents (closed credential doors) are only dispatched to brokers advertising Capabilities.GitHubTokenInstallationOnly.
 func (d *HTTPAgentDispatcher) gateGitHubTokenInstallationOnly(ctx context.Context, agent *store.Agent) error {
-	if !usesInstallationGitHubToken(agent) {
+	if !usesClosedGitHubTokenDoors(agent) {
 		return nil
 	}
 	if d.store == nil || agent == nil || agent.RuntimeBrokerID == "" {
@@ -469,9 +469,6 @@ func (s *Server) installationAgentCrossAgentDenied(ctx context.Context, identity
 		return false, false, ""
 	}
 	targetDoors := githubDoorsFor(target)
-	if targetDoors == doorsInstallation {
-		return false, false, ""
-	}
 	callerDoors, err := s.agentHasInstallationGitHubTokenPreferenceCached(ctx, agentIdent.ID())
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
