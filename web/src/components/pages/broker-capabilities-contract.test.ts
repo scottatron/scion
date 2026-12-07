@@ -53,6 +53,7 @@ const UNDECLARED_ALLOWED: readonly string[] = [
   'ephemeralPersistence',
   'gitSshKey',
   'githubTokenInstallationOnly',
+  'githubUserTokenSync',
   'homeFiles',
   'hubGhCredentialRef',
   'limitCeilings',

@@ -15,6 +15,7 @@
     "ephemeralPersistence",
     "gitSshKey",
     "githubTokenInstallationOnly",
+    "githubUserTokenSync",
     "homeFiles",
     "hubGhCredentialRef",
     "limitCeilings",
