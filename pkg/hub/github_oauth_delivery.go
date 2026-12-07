@@ -18,6 +18,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
@@ -144,6 +145,11 @@ func (d *HTTPAgentDispatcher) deliverUserGitHubToken(
 ) ([]ResolvedSecret, []string, error) {
 	resolvedSecrets, asNeededKeys = stripUserOAuthBlockedMaterial(resolvedEnv, envClassifications, resolvedSecrets, asNeededKeys)
 	origin := resolveOriginUserID(agent)
+	// A user token that cannot be refreshed or cut off on disconnect would
+	// outlive the grant, so roles without the refresh scope are refused.
+	if role, _ := agentRoleAndScopes(agent); !slices.Contains(ScopesForRole(role), ScopeAgentTokenRefresh) {
+		return resolvedSecrets, asNeededKeys, &githubUserTokenUnavailableError{cause: errUserModeRoleCannotRefresh}
+	}
 	if err := verifyUserModeLineage(ctx, d.store, agent); err != nil {
 		return resolvedSecrets, asNeededKeys, &githubUserTokenUnavailableError{cause: err}
 	}
@@ -255,6 +261,10 @@ func (s *Server) parentAgentUsesUserGitHubToken(ctx context.Context, auth FireAu
 	}
 	return usesUserOAuthGitHubToken(a), nil
 }
+
+// errUserModeRoleCannotRefresh is returned when the agent's role lacks
+// ScopeAgentTokenRefresh, so it could never rotate or be cut off.
+var errUserModeRoleCannotRefresh = errors.New("agent role cannot refresh its GitHub token; user token mode requires a baseline or full role")
 
 // errUserModeLineage is returned when an agent is not entitled to its origin
 // user's GitHub token: no origin, a non-"user" ancestor, or an inactive origin.

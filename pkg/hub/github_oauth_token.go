@@ -80,11 +80,10 @@ func gitIdentityFromRow(row *store.UserGitHubOAuth) GitIdentity {
 // commit failure after the exchange never delivers a token the Hub cannot
 // refresh again: the row is moved to reauth_required instead.
 func (s *Server) EnsureFreshUserGitHubToken(ctx context.Context, userID string) (*UserGitHubToken, error) {
-	cfg, herr := s.githubOAuthReady()
-	if herr != nil {
+	st := s.githubOAuthStore()
+	if st == nil {
 		return nil, ErrGitHubOAuthNotConfigured
 	}
-	st := s.githubOAuthStore()
 	var out *UserGitHubToken
 	err := s.githubOAuthLocker().withLock(ctx, userID, func(ctx context.Context) error {
 		row, err := st.GetUserGitHubOAuth(ctx, userID)
@@ -100,6 +99,12 @@ func (s *Server) EnsureFreshUserGitHubToken(ctx context.Context, userID string) 
 		case store.GitHubOAuthStatusConnected:
 		default:
 			return ErrGitHubDisconnected
+		}
+		// Config is only needed to deliver or rotate a connected grant, so
+		// the persisted cutoff statuses above win over an unreadable secret.
+		cfg, herr := s.githubOAuthReady()
+		if herr != nil {
+			return ErrGitHubOAuthNotConfigured
 		}
 		if row.AccessTokenEnc == "" || row.AccessTokenExpiresAt == nil {
 			return ErrGitHubTokenUnavailable
