@@ -1992,3 +1992,28 @@ func TestGitHubTokenInstallation_AgentScopedSecretsGuarded(t *testing.T) {
 		assert.True(t, keys["MY_AGENT_PAT"])
 	})
 }
+
+func TestGitHubUserTokenSyncCapabilityGate(t *testing.T) {
+	ctx := context.Background()
+	st := createTestStore(t)
+	mk := func(slug string, caps *store.BrokerCapabilities) *store.RuntimeBroker {
+		b := &store.RuntimeBroker{ID: tid(slug), Name: slug, Slug: slug, Endpoint: "http://localhost:9802", Status: store.BrokerStatusOnline, Capabilities: caps}
+		require.NoError(t, st.CreateRuntimeBroker(ctx, b))
+		return b
+	}
+	installOnly := mk("ut-inst-only", &store.BrokerCapabilities{GitHubTokenInstallationOnly: true})
+	synced := mk("ut-synced", &store.BrokerCapabilities{GitHubTokenInstallationOnly: true, GitHubUserTokenSync: true})
+	d := NewHTTPAgentDispatcherWithClient(st, &mockRuntimeBrokerClient{}, false, nil)
+
+	agentOn := func(b *store.RuntimeBroker, pref string) *store.Agent {
+		return &store.Agent{RuntimeBrokerID: b.ID, AppliedConfig: &store.AgentAppliedConfig{GitHubTokenPreference: pref}}
+	}
+	err := d.gateGitHubTokenInstallationOnly(ctx, agentOn(installOnly, DispatchAgentGitHubTokenUser))
+	require.ErrorIs(t, err, ErrBrokerLacksGitHubUserTokenSync)
+	require.ErrorIs(t, err, errStartRequestNotSent)
+	assert.NotErrorIs(t, err, ErrBrokerLacksGitHubTokenInstallationOnly)
+
+	require.NoError(t, d.gateGitHubTokenInstallationOnly(ctx, agentOn(synced, DispatchAgentGitHubTokenUser)))
+	// installation-only agents do not need the user-sync capability
+	require.NoError(t, d.gateGitHubTokenInstallationOnly(ctx, agentOn(installOnly, DispatchAgentGitHubTokenInstallation)))
+}

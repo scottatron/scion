@@ -279,6 +279,41 @@ func checkBrokerGitHubTokenInstallationOnlyCapability(broker *store.RuntimeBroke
 	return &brokerLacksGitHubTokenInstallationOnlyError{broker: name}
 }
 
+// ErrBrokerLacksGitHubUserTokenSync is returned when a "user" OAuth GitHub
+// token agent is dispatched to a Runtime Broker that does not advertise
+// Capabilities.GitHubUserTokenSync: its sciontool could not follow token
+// generations or perform the disconnect cutoff. The broker supplies the
+// agent's sciontool, so the capability is the image-compatibility boundary.
+var ErrBrokerLacksGitHubUserTokenSync = errors.New("broker does not support GitHub user token refresh and disconnect cutoff; upgrade the Runtime Broker to a version that advertises githubUserTokenSync")
+
+type brokerLacksGitHubUserTokenSyncError struct {
+	broker string
+}
+
+func (e *brokerLacksGitHubUserTokenSyncError) Error() string {
+	if e.broker == "" {
+		return ErrBrokerLacksGitHubUserTokenSync.Error()
+	}
+	return fmt.Sprintf("broker %s does not support GitHub user token refresh and disconnect cutoff; upgrade the Runtime Broker to a version that advertises githubUserTokenSync", e.broker)
+}
+
+func (e *brokerLacksGitHubUserTokenSyncError) Unwrap() []error {
+	return []error{ErrBrokerLacksGitHubUserTokenSync, errStartRequestNotSent}
+}
+
+// checkBrokerGitHubUserTokenSyncCapability fails closed when broker does not
+// advertise GitHubUserTokenSync.
+func checkBrokerGitHubUserTokenSyncCapability(broker *store.RuntimeBroker) error {
+	if broker != nil && broker.Capabilities != nil && broker.Capabilities.GitHubUserTokenSync {
+		return nil
+	}
+	name := ""
+	if broker != nil {
+		name = brokerDisplayName(broker)
+	}
+	return &brokerLacksGitHubUserTokenSyncError{broker: name}
+}
+
 // gateGitHubTokenInstallationOnly enforces that installation-only and "user"
 // OAuth agents (closed credential doors) are only dispatched to brokers advertising Capabilities.GitHubTokenInstallationOnly.
 func (d *HTTPAgentDispatcher) gateGitHubTokenInstallationOnly(ctx context.Context, agent *store.Agent) error {
@@ -292,7 +327,13 @@ func (d *HTTPAgentDispatcher) gateGitHubTokenInstallationOnly(ctx context.Contex
 	if err != nil {
 		return fmt.Errorf("failed to load runtime broker for installation-only GitHub token capability check: %w (%w)", err, errStartRequestNotSent)
 	}
-	return checkBrokerGitHubTokenInstallationOnlyCapability(broker)
+	if err := checkBrokerGitHubTokenInstallationOnlyCapability(broker); err != nil {
+		return err
+	}
+	if usesUserOAuthGitHubToken(agent) {
+		return checkBrokerGitHubUserTokenSyncCapability(broker)
+	}
+	return nil
 }
 
 // isGitHubTokenEnvKey reports whether key is a GitHub token environment

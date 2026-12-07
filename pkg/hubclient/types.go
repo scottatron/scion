@@ -527,6 +527,9 @@ type BrokerCapabilities struct {
 	// githubTokenInstallationOnly dispatch flag (ptone/scion#8058;
 	// store.BrokerCapabilities.GitHubTokenInstallationOnly is its counterpart).
 	GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+	// GitHubUserTokenSync indicates the broker supports user OAuth token
+	// refresh and disconnect cutoff (store.BrokerCapabilities counterpart).
+	GitHubUserTokenSync bool `json:"githubUserTokenSync,omitempty"`
 	// HubGHCredentialRef indicates the broker populates githubCredentialRef
 	// on Hub-resolved gh:// skills for broker-side GH_* PAT download lookup
 	// (ptone/scion#9549; store.BrokerCapabilities.HubGHCredentialRef is its

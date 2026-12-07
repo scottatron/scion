@@ -1642,6 +1642,10 @@ type BrokerCapabilities struct {
 	// keys (ptone/scion#8058). The hub refuses to dispatch installation-only
 	// agents to a broker without it.
 	GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+	// GitHubUserTokenSync indicates the broker's sciontool follows heartbeat
+	// token generations and performs the user OAuth disconnect cutoff. The hub
+	// refuses to dispatch "user" GitHub token agents to a broker without it.
+	GitHubUserTokenSync bool `json:"githubUserTokenSync,omitempty"`
 	// HubGHCredentialRef indicates the broker populates githubCredentialRef
 	// on Hub-resolved gh:// skills so it resolves GH_* project PATs locally
 	// when the Hub omits DownloadToken (ptone/scion#9549).

@@ -310,7 +310,7 @@ func isConfirmedStartNotActedOnError(err error) bool {
 		return false
 	}
 	if errors.Is(err, errStartBrokerNotConnected) || errors.Is(err, errStartRequestNotSent) ||
-		errors.Is(err, ErrBrokerLacksHomeFiles) || errors.Is(err, ErrBrokerLacksGitHubTokenInstallationOnly) ||
+		errors.Is(err, ErrBrokerLacksHomeFiles) || errors.Is(err, ErrBrokerLacksGitHubTokenInstallationOnly) || errors.Is(err, ErrBrokerLacksGitHubUserTokenSync) ||
 		errors.Is(err, ErrHomeFilesEnvGatherDeferred) ||
 		errors.Is(err, ErrHomeFilesCreateNotDeferrable) {
 		return true
