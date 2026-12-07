@@ -17,6 +17,7 @@ package commands
 import (
 	"bufio"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -196,6 +197,13 @@ func runCredentialHelperIO(in io.Reader, out io.Writer) {
 			res, err := hubClient.RefreshGitHubTokenFull(ctx)
 			if err != nil {
 				log.Error("credential-helper: on-demand GitHub token refresh failed: %v", err)
+				// A cutoff means GitHub access was withdrawn; the launch-time
+				// GITHUB_TOKEN may still work until revocation lands, so
+				// return no credentials rather than falling back to it.
+				var re *hub.GitHubRefreshError
+				if errors.As(err, &re) && re.IsCutoff() {
+					return
+				}
 			} else {
 				token = res.Token
 				// User-mode tokens are owned by the init refresh loop, which

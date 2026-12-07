@@ -488,3 +488,26 @@ func TestCredentialHelper_OnDemandRefreshWritesOnlyInstallationTokens(t *testing
 		})
 	}
 }
+
+func TestCredentialHelper_CutoffDoesNotFallBackToEnvToken(t *testing.T) {
+	for _, code := range []string{"github_auth_disconnected", "github_reauth_required"} {
+		t.Run(code, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"code":"` + code + `","message":"cut off"}}`))
+			}))
+			defer srv.Close()
+
+			tokenPath := filepath.Join(t.TempDir(), "github-token")
+			setupCredentialHelperEnv(t, srv.URL, tokenPath, "https://github.com/acme/app.git", "")
+			t.Setenv("GITHUB_TOKEN", "ghu_launch_time")
+
+			var out bytes.Buffer
+			runCredentialHelperIO(strings.NewReader("protocol=https\nhost=github.com\n\n"), &out)
+			if out.Len() != 0 {
+				t.Fatalf("stdout = %q, want no credentials after cutoff", out.String())
+			}
+		})
+	}
+}
