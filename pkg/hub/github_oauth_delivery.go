@@ -307,11 +307,61 @@ func verifyUserModeLineage(ctx context.Context, st store.Store, agent *store.Age
 			}
 		}
 	}
+	if err := verifyUserModeDelegationChain(ctx, st, agent, origin); err != nil {
+		return err
+	}
 	u, err := st.GetUser(ctx, origin)
 	if err != nil || u == nil || u.Status != store.UserStatusActive {
 		return errUserModeLineage
 	}
 	return nil
+}
+
+// verifyUserModeDelegationChain walks the agent's live active delegation
+// edges (project scope) upward: every agent delegator must be a user-mode
+// agent and the chain must end at a user delegator equal to origin. Ancestry
+// records creation only, so a re-recorded delegator (e.g. a role change by
+// another user) is caught here. A missing edge, lookup error, repeated agent
+// or depth overrun denies.
+func verifyUserModeDelegationChain(ctx context.Context, st store.Store, agent *store.Agent, origin string) error {
+	cur := agent
+	visited := map[string]bool{}
+	for depth := 0; depth <= maxDelegationDepth; depth++ {
+		if cur == nil || visited[cur.ID] {
+			return errUserModeLineage
+		}
+		visited[cur.ID] = true
+		all, err := st.GetDelegationEdgesForDelegate(ctx, store.DelegationPrincipalAgent, cur.ID)
+		if err != nil {
+			return errUserModeLineage
+		}
+		var active []*store.DelegationEdge
+		for _, e := range filterEdgesByScope(all, store.RoleScopeProject, agent.ProjectID) {
+			if e.Active {
+				active = append(active, e)
+			}
+		}
+		if len(active) != 1 {
+			return errUserModeLineage
+		}
+		edge := active[0]
+		switch edge.DelegatorType {
+		case store.DelegationPrincipalUser:
+			if edge.DelegatorID != origin {
+				return errUserModeLineage
+			}
+			return nil
+		case store.DelegationPrincipalAgent:
+			anc, err := st.GetAgent(ctx, edge.DelegatorID)
+			if err != nil || !usesUserOAuthGitHubToken(anc) {
+				return errUserModeLineage
+			}
+			cur = anc
+		default:
+			return errUserModeLineage
+		}
+	}
+	return errUserModeLineage
 }
 
 // handleUserGitHubTokenRefresh serves refresh-token for a "user" agent: the
