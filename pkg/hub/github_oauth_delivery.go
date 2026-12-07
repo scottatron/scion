@@ -336,7 +336,7 @@ func verifyUserModeDelegationChain(ctx context.Context, st store.Store, agent *s
 			return errUserModeLineage
 		}
 		var active []*store.DelegationEdge
-		for _, e := range filterEdgesByScope(all, store.RoleScopeProject, agent.ProjectID) {
+		for _, e := range filterEdgesByScope(all, store.RoleScopeProject, cur.ProjectID) {
 			if e.Active {
 				active = append(active, e)
 			}
