@@ -297,3 +297,38 @@ func TestUserModeRefresh_CutoffSurvivesUnreadableOAuthConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestUserModeCreate_AutomaticDefaultOnlyForRefreshCapableRoles(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	p := setupCreateAgentProject(t, e.st)
+	grantProjectRole(t, e.st, e.user.ID, p.ID, store.ProjectRoleMember)
+	p.GitRemote = "https://github.com/acme/widgets.git"
+	require.NoError(t, e.st.UpdateProject(context.Background(), p))
+
+	create := func(name string, extra map[string]any) *store.Agent {
+		body := map[string]any{"name": name, "projectId": p.ID, "agentRole": nil}
+		delete(body, "agentRole")
+		for k, v := range extra {
+			body[k] = v
+		}
+		rec := doRequestAsUser(t, e.srv, e.user, http.MethodPost, "/api/v1/agents", body)
+		require.Equal(t, http.StatusCreated, rec.Code, rec.Body.String())
+		var resp struct {
+			Agent *store.Agent `json:"agent"`
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &resp))
+		require.NotNil(t, resp.Agent)
+		a, err := e.st.GetAgent(context.Background(), resp.Agent.ID)
+		require.NoError(t, err)
+		return a
+	}
+
+	for _, role := range []AgentRole{AgentRoleNone, AgentRoleReadOnly} {
+		a := create("um-"+string(role), map[string]any{"agentRole": string(role)})
+		assert.NotEqual(t, DispatchAgentGitHubTokenUser, a.AppliedConfig.GitHubTokenPreference, role)
+	}
+
+	a := create("um-baseline", map[string]any{"agentRole": string(AgentRoleBaseline)})
+	assert.Equal(t, DispatchAgentGitHubTokenUser, a.AppliedConfig.GitHubTokenPreference)
+}
