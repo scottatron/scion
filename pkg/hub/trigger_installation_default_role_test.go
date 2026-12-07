@@ -5896,6 +5896,33 @@ func TestInstallationAgentDefaultRole_CarryInjectionDecisionToCreate(t *testing.
 		assert.Equal(t, DispatchAgentGitHubTokenInstallation, child.AppliedConfig.GitHubTokenPreference)
 	})
 
+	t.Run("user_mode_parent_trigger_creates_child_inheriting_user", func(t *testing.T) {
+		parent, ident := createParent(t, "l1-parent-user", DispatchAgentGitHubTokenUser)
+		req, fireAuth := buildTriggerFireReq(t, "l1-trig-user", DispatchAgentEventPayload{
+			AgentName:   "l1-child-user",
+			Template:    "developer",
+			Task:        "run",
+			GithubToken: DispatchAgentGitHubTokenInstallation,
+		}, parent)
+
+		authz, refusal, err := action.Authorize(ctx, req, fireAuth, ident)
+		require.NoError(t, err)
+		require.Nil(t, refusal)
+		da, ok := authz.(*dispatchAgentAuthorized)
+		require.True(t, ok)
+		assert.True(t, da.resolvedRole.parentUsesUser)
+		assert.False(t, da.resolvedRole.parentUsesInst)
+		assert.Equal(t, roleLadderGeneral, da.resolvedRole.roleLadder)
+		assert.Equal(t, tokenSourceParentPreference, da.resolvedRole.tokenSource)
+
+		out, fErr := action.Fire(ctx, req, authz)
+		require.NoError(t, fErr)
+		require.Equal(t, hubfire.FireStatusFired, out.Status)
+		child, gErr := f.store.GetAgent(ctx, out.TargetAgentID)
+		require.NoError(t, gErr)
+		assert.Equal(t, DispatchAgentGitHubTokenUser, child.AppliedConfig.GitHubTokenPreference)
+	})
+
 	t.Run("inconsistent_carried_decision_fails_closed_content_free", func(t *testing.T) {
 		parentInst, parentInstIdent := createParent(t, "l1-parent-disagree-inst", DispatchAgentGitHubTokenInstallation)
 		parentGen, parentGenIdent := createParent(t, "l1-parent-disagree-gen", DispatchAgentGitHubTokenUserPreferred)
