@@ -104,7 +104,7 @@ func TestUserModeDispatch_InjectsBrokerTokenStripsDoorsFailsClosed(t *testing.T)
 	e := newGHOAuthEnv(t)
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
 	a := newUserModeAgent(t, e, []string{e.user.ID})
-	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken}
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, userTokenHostMatchesApp: e.srv.brokeredTokenMatchesAppHost}
 
 	env := map[string]string{"GITHUB_TOKEN": "ghp_pat", "GH_TOKEN": "x", "COPILOT_GITHUB_TOKEN": "y", "KEEP": "1"}
 	cls := map[string]api.EnvKind{}
@@ -126,7 +126,7 @@ func TestUserModeDispatch_InjectsBrokerTokenStripsDoorsFailsClosed(t *testing.T)
 func TestUserModeDispatch_RefusesRolesWithoutRefreshScope(t *testing.T) {
 	e := newGHOAuthEnv(t)
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
-	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken}
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, userTokenHostMatchesApp: e.srv.brokeredTokenMatchesAppHost}
 	for _, role := range []AgentRole{AgentRoleNone, AgentRoleReadOnly} {
 		a := newUserModeAgent(t, e, []string{e.user.ID})
 		a.AppliedConfig.AgentRole = string(role)
@@ -145,4 +145,22 @@ func TestUserModeDispatch_RefusesRolesWithoutRefreshScope(t *testing.T) {
 		require.NoError(t, err, string(role))
 		assert.NotEmpty(t, env["GITHUB_TOKEN"])
 	}
+}
+
+func TestUserMode_OAuthHostMismatchFailsClosed(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	a := newUserModeAgent(t, e, []string{e.user.ID})
+	e.srv.config.GitHubAppConfig.OAuthAPIBaseURL = "https://api.github.com"
+	e.srv.config.GitHubAppConfig.APIBaseURL = "https://ghes.example.com/api/v3"
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, userTokenHostMatchesApp: e.srv.brokeredTokenMatchesAppHost}
+
+	env := map[string]string{"GITHUB_TOKEN": "ghp_pat"}
+	cls := map[string]api.EnvKind{}
+	_, _, err := d.deliverUserGitHubToken(context.Background(), a, env, &cls, nil, nil, "test")
+	require.ErrorIs(t, err, errUserModeOAuthHostMismatch)
+	assert.NotContains(t, env, "GITHUB_TOKEN")
+
+	project := &store.Project{GitRemote: "https://ghes.example.com/o/r.git"}
+	assert.False(t, e.srv.githubUserDefaultEligible(context.Background(), e.user.ID, project))
 }

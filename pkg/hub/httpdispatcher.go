@@ -241,16 +241,19 @@ type HTTPAgentDispatcher struct {
 	// userGitHubTokens resolves a fresh per-user ghu_ token for agents with
 	// GitHubTokenPreference "user" (Server.EnsureFreshUserGitHubToken); nil
 	// fails such dispatches closed.
-	userGitHubTokens  func(ctx context.Context, userID string) (*UserGitHubToken, error)
-	hubEndpoint       string               // Hub endpoint URL for agents to call back
-	agentEndpoint     string               // Optional override of hubEndpoint for SCION_HUB_ENDPOINT only
-	hubName           string               // Hub display name for agent log labeling
-	hubID             string               // Hub instance ID for hub-scoped queries
-	transportMinter   TransportTokenMinter // Optional transport token minter for OIDC dispatch
-	transportAudience string               // OIDC audience for transport tokens
-	transportMode     string               // Transport auth mode (iap, cloudrun_invoker)
-	debug             bool
-	log               *slog.Logger
+	userGitHubTokens func(ctx context.Context, userID string) (*UserGitHubToken, error)
+	// userTokenHostMatchesApp reports whether the OAuth issuer is the GitHub
+	// instance the installation API targets; nil means no.
+	userTokenHostMatchesApp func() bool
+	hubEndpoint             string               // Hub endpoint URL for agents to call back
+	agentEndpoint           string               // Optional override of hubEndpoint for SCION_HUB_ENDPOINT only
+	hubName                 string               // Hub display name for agent log labeling
+	hubID                   string               // Hub instance ID for hub-scoped queries
+	transportMinter         TransportTokenMinter // Optional transport token minter for OIDC dispatch
+	transportAudience       string               // OIDC audience for transport tokens
+	transportMode           string               // Transport auth mode (iap, cloudrun_invoker)
+	debug                   bool
+	log                     *slog.Logger
 	// withheldWarn rate limits the Warn of a start-time user secret
 	// withheld by authorization, per (agent, secret, cause). Set by the
 	// constructors; nil logs every occurrence.

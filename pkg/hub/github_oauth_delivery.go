@@ -156,6 +156,11 @@ func (d *HTTPAgentDispatcher) deliverUserGitHubToken(
 	if d.userGitHubTokens == nil {
 		return resolvedSecrets, asNeededKeys, &githubUserTokenUnavailableError{cause: ErrGitHubOAuthNotConfigured}
 	}
+	// Clone credentials are bound to the installation host; a ghu_ issued by
+	// a different OAuth instance must never be sent there.
+	if d.userTokenHostMatchesApp == nil || !d.userTokenHostMatchesApp() {
+		return resolvedSecrets, asNeededKeys, &githubUserTokenUnavailableError{cause: errUserModeOAuthHostMismatch}
+	}
 	tok, err := d.userGitHubTokens(ctx, origin)
 	if err != nil {
 		if ae := githubAuthRequiredFromBrokerErr(err); ae != nil {
@@ -240,7 +245,7 @@ func (s *Server) githubUserDefaultEligible(ctx context.Context, origin string, p
 	if err != nil || !u.IsHumanKind() {
 		return false
 	}
-	if !personalTokenHostAllowed(project.GitRemote, s.personalTokenGitHubHost()) {
+	if !s.brokeredTokenMatchesAppHost() || !personalTokenHostAllowed(project.GitRemote, s.personalTokenGitHubHost()) {
 		return false
 	}
 	return s.githubOAuthConnectedStatus(ctx, origin) == nil
@@ -273,6 +278,10 @@ func (s *Server) parentAgentUsesUserGitHubToken(ctx context.Context, auth FireAu
 // errUserModeRoleCannotRefresh is returned when the agent's role lacks
 // ScopeAgentTokenRefresh, so it could never rotate or be cut off.
 var errUserModeRoleCannotRefresh = errors.New("agent role cannot refresh its GitHub token; user token mode requires a baseline or full role")
+
+// errUserModeOAuthHostMismatch is returned when the OAuth issuer is not the
+// GitHub instance the installation API (and so the clone remote) targets.
+var errUserModeOAuthHostMismatch = errors.New("GitHub OAuth instance differs from the configured GitHub App instance; user token mode is unavailable")
 
 // errUserModeLineage is returned when an agent is not entitled to its origin
 // user's GitHub token: no origin, a non-"user" ancestor, or an inactive origin.
