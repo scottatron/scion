@@ -2100,8 +2100,10 @@ type GitHubTokenRefreshConfig struct {
 	// ReportActivity reports github_auth_required on cutoff and clears it
 	// (empty activity) on recovery. Optional.
 	ReportActivity ActivityReporter
-	// OnCutoff is called after the token has been removed on cutoff. Optional.
-	OnCutoff func()
+	// OnCutoff is called after the token has been removed on cutoff and
+	// before the pane is respawned. A returned error fails the cutoff, which
+	// is retried. Optional.
+	OnCutoff func() error
 }
 
 // DefaultGitHubTokenRefreshTimeout is the default timeout for GitHub token refresh requests.

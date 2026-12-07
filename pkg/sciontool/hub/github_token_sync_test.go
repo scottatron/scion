@@ -393,3 +393,69 @@ func TestGitHubConfigCutoff_RefusesSymlinkRemoval(t *testing.T) {
 		assert.NoError(t, statErr, "token must not be removed through a symlinked parent")
 	}
 }
+
+type countStopper struct {
+	n   int32
+	err error
+	log *[]string
+}
+
+func (c *countStopper) StopHarnessPane(context.Context) error {
+	atomic.AddInt32(&c.n, 1)
+	if c.log != nil {
+		*c.log = append(*c.log, "stop")
+	}
+	return c.err
+}
+
+func TestGitHubSync_PendingCutoffRetriedWhileRefreshFails(t *testing.T) {
+	oldBase, oldMax := githubRefreshBackoffBase.Load(), githubRefreshBackoffMax.Load()
+	githubRefreshBackoffBase.Store(int64(20 * time.Millisecond))
+	githubRefreshBackoffMax.Store(int64(20 * time.Millisecond))
+
+	t.Setenv(EnvGitHubTokenGeneration, "1")
+	f := newFakeGitHubHub(t, 1)
+	f.set(2, "disconnected")
+	c := NewClientWithConfig(f.srv.URL, "hub-token", "agent-1")
+	syn := NewGitHubTokenSyncer()
+	ctx, cancel := context.WithCancel(context.Background())
+	cs := &countStopper{err: fmt.Errorf("tmux timed out")}
+	done := c.StartGitHubTokenRefresh(ctx, &GitHubTokenRefreshConfig{
+		WaitForKick: true, Syncer: syn, TokenPath: filepath.Join(t.TempDir(), "t"), PaneStopper: cs,
+	})
+	defer func() {
+		cancel()
+		<-done
+		githubRefreshBackoffBase.Store(oldBase)
+		githubRefreshBackoffMax.Store(oldMax)
+	}()
+	syn.ObserveGeneration(2)
+	require.Eventually(t, func() bool { return atomic.LoadInt32(&cs.n) >= 1 }, 3*time.Second, 5*time.Millisecond)
+
+	// A newer generation arrives, but refresh keeps failing with 503.
+	f.set(3, "503")
+	syn.ObserveGeneration(3)
+	before := atomic.LoadInt32(&cs.n)
+	require.Eventually(t, func() bool { return atomic.LoadInt32(&cs.n) >= before+2 }, 3*time.Second, 5*time.Millisecond,
+		"the pane stop must keep being retried while a newer generation is waiting")
+}
+
+func TestGitHubConfigCutoff_ScrubsEnvFileBeforePaneStop(t *testing.T) {
+	var order []string
+	cs := &countStopper{log: &order}
+	cfg := &GitHubTokenRefreshConfig{
+		PaneStopper: cs,
+		OnCutoff:    func() error { order = append(order, "scrub"); return nil },
+	}
+	require.True(t, cfg.cutoff(context.Background()))
+	assert.Equal(t, []string{"scrub", "stop"}, order)
+
+	// A failed scrub fails the cutoff and leaves the pane alone.
+	order = nil
+	var errs int32
+	cfg.OnCutoff = func() error { order = append(order, "scrub"); return fmt.Errorf("disk full") }
+	cfg.OnError = func(error) { atomic.AddInt32(&errs, 1) }
+	require.False(t, cfg.cutoff(context.Background()))
+	assert.Equal(t, []string{"scrub"}, order)
+	assert.NotZero(t, atomic.LoadInt32(&errs))
+}
