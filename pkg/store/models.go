@@ -573,6 +573,13 @@ type AgentAppliedConfig struct {
 	// preserved across reincarnation.
 	GitHubTokenPreference string `json:"githubTokenPreference,omitempty"`
 
+	// GitHubUserTokenAPIBase is the normalized OAuth API base of the GitHub
+	// instance whose ghu_ token the last user-mode launch delivered. Token
+	// refresh is served only while the live OAuth instance still equals it,
+	// so a live OAuth settings change cannot send another instance's token to
+	// an agent whose credential helper targets the launch-time host.
+	GitHubUserTokenAPIBase string `json:"githubUserTokenAPIBase,omitempty"`
+
 	// AgentRoleGrandfathered records that AgentRole was assigned by the
 	// pre-role backfill, not by an explicit grant. It is provenance only.
 	// No decision path may read this field to grant, widen, or exempt

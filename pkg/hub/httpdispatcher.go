@@ -245,15 +245,18 @@ type HTTPAgentDispatcher struct {
 	// userTokenHostMatchesApp reports whether the OAuth issuer is the GitHub
 	// instance the installation API targets; nil means no.
 	userTokenHostMatchesApp func() bool
-	hubEndpoint             string               // Hub endpoint URL for agents to call back
-	agentEndpoint           string               // Optional override of hubEndpoint for SCION_HUB_ENDPOINT only
-	hubName                 string               // Hub display name for agent log labeling
-	hubID                   string               // Hub instance ID for hub-scoped queries
-	transportMinter         TransportTokenMinter // Optional transport token minter for OIDC dispatch
-	transportAudience       string               // OIDC audience for transport tokens
-	transportMode           string               // Transport auth mode (iap, cloudrun_invoker)
-	debug                   bool
-	log                     *slog.Logger
+	// userTokenAPIBase returns the normalized OAuth API base recorded on the
+	// agent at user-mode delivery; nil records nothing.
+	userTokenAPIBase  func() string
+	hubEndpoint       string               // Hub endpoint URL for agents to call back
+	agentEndpoint     string               // Optional override of hubEndpoint for SCION_HUB_ENDPOINT only
+	hubName           string               // Hub display name for agent log labeling
+	hubID             string               // Hub instance ID for hub-scoped queries
+	transportMinter   TransportTokenMinter // Optional transport token minter for OIDC dispatch
+	transportAudience string               // OIDC audience for transport tokens
+	transportMode     string               // Transport auth mode (iap, cloudrun_invoker)
+	debug             bool
+	log               *slog.Logger
 	// withheldWarn rate limits the Warn of a start-time user secret
 	// withheld by authorization, per (agent, secret, cause). Set by the
 	// constructors; nil logs every occurrence.
