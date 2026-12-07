@@ -218,6 +218,11 @@ func TestUserModeCreate_UnconnectedIs409(t *testing.T) {
 	require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
 	assert.Equal(t, "github_auth_required", oauthErrCode(t, rec))
 	assert.NotContains(t, rec.Body.String(), "ghs_")
+
+	// The refusal rolls the create back instead of leaving the unstarted agent.
+	res, err := e.st.ListAgents(context.Background(), store.AgentFilter{ProjectID: p.ID}, store.ListOptions{})
+	require.NoError(t, err)
+	assert.Empty(t, res.Items, "refused create must not leave an agent behind")
 }
 
 func TestUserModeDispatch_LineageAndActiveOriginChecked(t *testing.T) {
@@ -373,4 +378,21 @@ func TestUserModeCreate_AutomaticDefaultOnlyForRefreshCapableRoles(t *testing.T)
 
 	a := create("um-baseline", map[string]any{"agentRole": string(AgentRoleBaseline)})
 	assert.Equal(t, DispatchAgentGitHubTokenUser, a.AppliedConfig.GitHubTokenPreference)
+}
+
+// A fatal injector failure aborts before any broker request, so a start's
+// unconfirmed claim and a create's agent are released.
+func TestUserModeDispatch_FatalInjectorErrorIsRequestNotSent(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	a := newUserModeAgent(t, e, []string{e.user.ID})
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.normalizedAppAPIBase}
+
+	_, err := d.buildStartEnv(context.Background(), a, "start", mintSiteStart)
+	var ae *githubAuthRequiredError
+	require.ErrorAs(t, err, &ae)
+	assert.ErrorIs(t, err, errStartRequestNotSent)
+
+	_, err = d.buildCreateRequestFor(context.Background(), a, "create", secretResolutionPolicy{})
+	require.ErrorAs(t, err, &ae)
+	assert.ErrorIs(t, err, errStartRequestNotSent)
 }
