@@ -16,40 +16,52 @@ package commands
 
 import (
 	"context"
-	"strconv"
+	"fmt"
 	"strings"
 )
 
-// tmuxPanePIDFunc returns the PID of the process running in the harness pane.
-type tmuxPanePIDFunc func(ctx context.Context, uid, gid int) (int, error)
+// githubDisconnectedPlaceholder replaces the harness in the agent window
+// while GitHub is disconnected. It keeps the pane (and so the tmux session
+// the pane-exited hook watches) alive until the harness is respawned.
+const githubDisconnectedPlaceholder = `echo 'GitHub disconnected; reconnect to continue'; while :; do sleep 3600; done`
 
-// killTreeFunc terminates pid and all its descendants.
-// uid > 0 restricts the kill to processes owned by that uid.
-type killTreeFunc func(ctx context.Context, pid, uid int) error
+// tmuxRunFunc runs tmux with args as the agent user and returns its combined
+// output.
+type tmuxRunFunc func(ctx context.Context, uid, gid int, args ...string) ([]byte, error)
 
-// harnessPaneStopper implements hub.PaneStopper by killing the process tree
-// of the scion:agent tmux pane. It leaves the tmux session alive so a later
-// rotation can respawn the pane.
+// harnessPaneStopper implements hub.PaneStopper. It respawns the scion:agent
+// pane with a placeholder (respawn-pane -k kills the harness inside the
+// pane) instead of killing the pane: the pane-exited hook ends the whole
+// scion session when the agent window disappears, which would stop the agent
+// rather than pause it.
 type harnessPaneStopper struct {
 	uid, gid int
-	panePID  tmuxPanePIDFunc
-	kill     killTreeFunc
+	tmux     tmuxRunFunc
 }
 
 func newHarnessPaneStopper(uid, gid int) *harnessPaneStopper {
-	return &harnessPaneStopper{uid: uid, gid: gid, panePID: harnessPanePID, kill: killProcessTree}
+	return &harnessPaneStopper{uid: uid, gid: gid, tmux: runTmuxAsAgent}
 }
 
-// StopHarnessPane stops the active harness pane's process tree. A missing
-// pane is not an error: there is nothing left to stop.
+// isMissingPaneOutput reports whether tmux failed because the pane, window,
+// session or server does not exist: nothing is left to stop.
+func isMissingPaneOutput(out []byte) bool {
+	s := string(out)
+	for _, m := range []string{"can't find pane", "can't find window", "can't find session", "no server running", "no sessions", "error connecting to"} {
+		if strings.Contains(s, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// StopHarnessPane replaces the harness with the placeholder. Only a genuinely
+// missing pane or session is success; any other failure (timeout, exec or
+// permission error) is returned so the cutoff is retried.
 func (s *harnessPaneStopper) StopHarnessPane(ctx context.Context) error {
-	pid, err := s.panePID(ctx, s.uid, s.gid)
-	if err != nil || pid <= 1 {
+	out, err := s.tmux(ctx, s.uid, s.gid, "respawn-pane", "-k", "-t", harnessPaneTarget, githubDisconnectedPlaceholder)
+	if err == nil || isMissingPaneOutput(out) {
 		return nil
 	}
-	return s.kill(ctx, pid, s.uid)
-}
-
-func parsePanePID(out []byte) (int, error) {
-	return strconv.Atoi(strings.TrimSpace(string(out)))
+	return fmt.Errorf("respawning harness pane with placeholder: %w", err)
 }

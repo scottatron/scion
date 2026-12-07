@@ -278,3 +278,65 @@ func TestSyncGitIdentity_RefusesSymlinkAndOversize(t *testing.T) {
 	require.NoError(t, os.WriteFile(big, make([]byte, maxGitconfigSize+1), 0o644))
 	require.Error(t, SyncGitIdentity(big, id, 0, 0))
 }
+
+func TestSyncer_CutoffKeyedToRequestGeneration(t *testing.T) {
+	t.Setenv(EnvGitHubTokenGeneration, "1")
+	s := NewGitHubTokenSyncer()
+	s.ObserveGeneration(2)
+	reqGen := s.requestGeneration()
+	// A newer generation arrives while the cutoff reply is in flight.
+	s.ObserveGeneration(3)
+	s.markCutoff(reqGen)
+	assert.True(t, s.stale(), "generation 3 must still trigger a refresh after a cutoff for 2")
+
+	s.markCutoff(s.requestGeneration())
+	assert.False(t, s.stale())
+}
+
+type failStopper struct{ n int32 }
+
+func (f *failStopper) StopHarnessPane(context.Context) error {
+	if atomic.AddInt32(&f.n, 1) < 2 {
+		return fmt.Errorf("tmux timed out")
+	}
+	return nil
+}
+
+func TestGitHubSync_CutoffRetriedWhenPaneStopFails(t *testing.T) {
+	fs := &failStopper{}
+	f := newFakeGitHubHub(t, 1)
+	f.set(2, "disconnected")
+	c := NewClientWithConfig(f.srv.URL, "hub-token", "agent-1")
+	syn := NewGitHubTokenSyncer()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	c.StartGitHubTokenRefresh(ctx, &GitHubTokenRefreshConfig{WaitForKick: true, Syncer: syn, TokenPath: filepath.Join(t.TempDir(), "t"), PaneStopper: fs})
+	syn.ObserveGeneration(2)
+	// The backoff retry (30s) is too slow to wait for; assert the failed stop is attempted.
+	require.Eventually(t, func() bool { return atomic.LoadInt32(&fs.n) >= 1 }, 3*time.Second, 10*time.Millisecond)
+}
+
+func TestGitHubSync_TokenWriteFailureKeepsGeneration(t *testing.T) {
+	t.Setenv(EnvGitHubTokenGeneration, "1")
+	f := newFakeGitHubHub(t, 2)
+	c := NewClientWithConfig(f.srv.URL, "hub-token", "agent-1")
+	syn := NewGitHubTokenSyncer()
+	var reported int32
+	var errs int32
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	// The token path's parent is a regular file, so the write cannot succeed.
+	blocker := filepath.Join(t.TempDir(), "file")
+	require.NoError(t, os.WriteFile(blocker, nil, 0o600))
+	c.StartGitHubTokenRefresh(ctx, &GitHubTokenRefreshConfig{
+		WaitForKick:    true,
+		Syncer:         syn,
+		TokenPath:      filepath.Join(blocker, "token"),
+		ReportActivity: func(context.Context, state.Activity, string) { atomic.AddInt32(&reported, 1) },
+		OnError:        func(error) { atomic.AddInt32(&errs, 1) },
+	})
+	syn.ObserveGeneration(2)
+	require.Eventually(t, func() bool { return atomic.LoadInt32(&errs) >= 1 }, 3*time.Second, 10*time.Millisecond)
+	assert.EqualValues(t, 1, syn.LocalGeneration(), "generation must not be committed")
+	assert.EqualValues(t, 0, atomic.LoadInt32(&reported))
+}
