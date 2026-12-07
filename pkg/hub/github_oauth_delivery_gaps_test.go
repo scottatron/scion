@@ -190,7 +190,7 @@ func TestUserModeDispatch_UnconnectedAndReauthFailClosed(t *testing.T) {
 				require.ErrorIs(t, err, ErrGitHubReauthRequired)
 			}
 			a := newUserModeAgent(t, e, []string{e.user.ID})
-			d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.githubAppAPIBase}
+			d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.normalizedAppAPIBase}
 			req := &CredentialInjectionRequest{
 				Agent:     a,
 				Operation: "start",
@@ -223,7 +223,7 @@ func TestUserModeCreate_UnconnectedIs409(t *testing.T) {
 func TestUserModeDispatch_LineageAndActiveOriginChecked(t *testing.T) {
 	e := newGHOAuthEnv(t)
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
-	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.githubAppAPIBase}
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.normalizedAppAPIBase}
 	inject := func(a *store.Agent) (map[string]string, error) {
 		req := &CredentialInjectionRequest{Agent: a, Operation: "start", ResolvedEnv: map[string]string{}}
 		_, err := githubCredentialInjector{}.Inject(context.Background(), d, req)
@@ -255,7 +255,7 @@ func TestUserModeLineage_RequiresLiveDelegationChainToOrigin(t *testing.T) {
 	e := newGHOAuthEnv(t)
 	ctx := context.Background()
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
-	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.githubAppAPIBase}
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.normalizedAppAPIBase}
 	inject := func(a *store.Agent) error {
 		req := &CredentialInjectionRequest{Agent: a, Operation: "start", ResolvedEnv: map[string]string{}}
 		_, err := githubCredentialInjector{}.Inject(ctx, d, req)

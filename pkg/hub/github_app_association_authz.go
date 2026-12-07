@@ -331,8 +331,8 @@ func normalizeGitHubAPIBase(base string) string {
 	return base
 }
 
-// githubAppAPIBase is the normalized API base of the live installation host.
-func (s *Server) githubAppAPIBase() string {
+// normalizedAppAPIBase is the normalized API base of the live installation host.
+func (s *Server) normalizedAppAPIBase() string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	return normalizeGitHubAPIBase(s.config.GitHubAppConfig.APIBaseURL)
