@@ -35,14 +35,17 @@ const (
 // UserGitHubOAuth is one user's brokered GitHub App OAuth grant. The token
 // fields hold secret.ValueCipher ciphertext, never plaintext.
 type UserGitHubOAuth struct {
-	UserID                string
-	Status                string
-	StatusReason          string
-	Generation            int64
-	GitHubUserID          int64 // 0 when never linked
-	GitHubLogin           string
-	DisplayName           string
-	NoreplyEmail          string
+	UserID       string
+	Status       string
+	StatusReason string
+	Generation   int64
+	GitHubUserID int64 // 0 when never linked
+	GitHubLogin  string
+	DisplayName  string
+	NoreplyEmail string
+	// IssuerAPIBase is the normalized GitHub API base of the OAuth instance
+	// that minted the stored tokens; "" means unknown (legacy row).
+	IssuerAPIBase         string
 	AccessTokenEnc        string
 	RefreshTokenEnc       string
 	AccessTokenExpiresAt  *time.Time
@@ -65,6 +68,9 @@ type UserGitHubOAuthIdentity struct {
 
 // UserGitHubOAuthTokens is a sealed token pair with expiries.
 type UserGitHubOAuthTokens struct {
+	// IssuerAPIBase is the normalized API base of the OAuth config that
+	// minted this pair; it is written atomically with the tokens.
+	IssuerAPIBase    string
 	AccessEnc        string
 	RefreshEnc       string
 	AccessExpiresAt  time.Time

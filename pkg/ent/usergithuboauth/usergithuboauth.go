@@ -32,6 +32,8 @@ const (
 	FieldDisplayName = "display_name"
 	// FieldNoreplyEmail holds the string denoting the noreply_email field in the database.
 	FieldNoreplyEmail = "noreply_email"
+	// FieldIssuerAPIBase holds the string denoting the issuer_api_base field in the database.
+	FieldIssuerAPIBase = "issuer_api_base"
 	// FieldAccessTokenEnc holds the string denoting the access_token_enc field in the database.
 	FieldAccessTokenEnc = "access_token_enc"
 	// FieldRefreshTokenEnc holds the string denoting the refresh_token_enc field in the database.
@@ -76,6 +78,7 @@ var Columns = []string{
 	FieldGithubLogin,
 	FieldDisplayName,
 	FieldNoreplyEmail,
+	FieldIssuerAPIBase,
 	FieldAccessTokenEnc,
 	FieldRefreshTokenEnc,
 	FieldAccessTokenExpiresAt,
@@ -101,6 +104,8 @@ func ValidColumn(column string) bool {
 var (
 	// DefaultGeneration holds the default value on creation for the "generation" field.
 	DefaultGeneration int64
+	// DefaultIssuerAPIBase holds the default value on creation for the "issuer_api_base" field.
+	DefaultIssuerAPIBase string
 	// DefaultStatusChangedAt holds the default value on creation for the "status_changed_at" field.
 	DefaultStatusChangedAt func() time.Time
 	// DefaultCreatedAt holds the default value on creation for the "created_at" field.
@@ -187,6 +192,11 @@ func ByDisplayName(opts ...sql.OrderTermOption) OrderOption {
 // ByNoreplyEmail orders the results by the noreply_email field.
 func ByNoreplyEmail(opts ...sql.OrderTermOption) OrderOption {
 	return sql.OrderByField(FieldNoreplyEmail, opts...).ToFunc()
+}
+
+// ByIssuerAPIBase orders the results by the issuer_api_base field.
+func ByIssuerAPIBase(opts ...sql.OrderTermOption) OrderOption {
+	return sql.OrderByField(FieldIssuerAPIBase, opts...).ToFunc()
 }
 
 // ByAccessTokenEnc orders the results by the access_token_enc field.

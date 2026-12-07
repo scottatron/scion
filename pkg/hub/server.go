@@ -6710,8 +6710,7 @@ func (s *Server) CreateAuthenticatedDispatcher() *HTTPAgentDispatcher {
 	// operational settings takes effect without restarting the Hub.
 	dispatcher.SetGitHubAppMinter(s)
 	dispatcher.userGitHubTokens = s.EnsureFreshUserGitHubToken
-	dispatcher.userTokenHostMatchesApp = s.brokeredTokenMatchesAppHost
-	dispatcher.userTokenAPIBase = s.oauthAPIBase
+	dispatcher.githubAppAPIBase = s.githubAppAPIBase
 	// Personal git tokens go only to the GitHub host, which follows the
 	// configured GitHub API base URL whether or not an App is configured.
 	dispatcher.SetGitHubWebHostProvider(s.personalTokenGitHubHost)

@@ -61,6 +61,9 @@ type UserGitHubToken struct {
 	ExpiresAt  time.Time
 	Generation int64
 	Identity   GitIdentity
+	// IssuerAPIBase is the normalized API base of the OAuth instance that
+	// issued the grant; the token may only be sent to that instance.
+	IssuerAPIBase string
 }
 
 func gitIdentityFromRow(row *store.UserGitHubOAuth) GitIdentity {
@@ -106,6 +109,12 @@ func (s *Server) EnsureFreshUserGitHubToken(ctx context.Context, userID string) 
 		if herr != nil {
 			return ErrGitHubOAuthNotConfigured
 		}
+		// A grant is only valid on the instance that minted it; legacy rows
+		// without an issuer and config changes both require a reconnect.
+		issuer := normalizeGitHubAPIBase(cfg.APIBase)
+		if row.IssuerAPIBase == "" || row.IssuerAPIBase != issuer {
+			return ErrGitHubReauthRequired
+		}
 		if row.AccessTokenEnc == "" || row.AccessTokenExpiresAt == nil {
 			return ErrGitHubTokenUnavailable
 		}
@@ -116,7 +125,7 @@ func (s *Server) EnsureFreshUserGitHubToken(ctx context.Context, userID string) 
 		}
 		if row.AccessTokenExpiresAt.After(now.Add(githubOAuthRefreshThreshold)) {
 			oauthMetrics.inc(MetricGitHubOAuthRefresh, "not_needed")
-			out = &UserGitHubToken{Token: current, ExpiresAt: *row.AccessTokenExpiresAt, Generation: row.Generation, Identity: gitIdentityFromRow(row)}
+			out = &UserGitHubToken{Token: current, ExpiresAt: *row.AccessTokenExpiresAt, Generation: row.Generation, Identity: gitIdentityFromRow(row), IssuerAPIBase: issuer}
 			return nil
 		}
 		if row.RefreshTokenEnc == "" || row.RefreshTokenExpiresAt == nil || !row.RefreshTokenExpiresAt.After(now) {
@@ -126,7 +135,7 @@ func (s *Server) EnsureFreshUserGitHubToken(ctx context.Context, userID string) 
 		switch {
 		case rerr == nil:
 			oauthMetrics.inc(MetricGitHubOAuthRefresh, "rotated")
-			out = &UserGitHubToken{Token: g.Access, ExpiresAt: g.AccessExp, Generation: gen, Identity: gitIdentityFromRow(row)}
+			out = &UserGitHubToken{Token: g.Access, ExpiresAt: g.AccessExp, Generation: gen, Identity: gitIdentityFromRow(row), IssuerAPIBase: issuer}
 			return nil
 		case errors.Is(rerr, errBadRefreshToken):
 			oauthMetrics.inc(MetricGitHubOAuthRefreshFailure, "bad_refresh_token")

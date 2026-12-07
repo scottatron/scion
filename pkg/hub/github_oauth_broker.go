@@ -325,7 +325,9 @@ func (s *Server) revokeAtGitHub(ctx context.Context, cfg githubOAuthSettings, ki
 	}
 }
 
-func (s *Server) sealGrant(g *oauthGrant) (*store.UserGitHubOAuthTokens, error) {
+// sealGrant seals g and stamps it with the issuer of cfg, the config that
+// minted it, so the tokens and their issuer are always written together.
+func (s *Server) sealGrant(cfg githubOAuthSettings, g *oauthGrant) (*store.UserGitHubOAuthTokens, error) {
 	a, err := s.cipher.Encrypt(g.Access)
 	if err != nil {
 		return nil, err
@@ -334,7 +336,7 @@ func (s *Server) sealGrant(g *oauthGrant) (*store.UserGitHubOAuthTokens, error) 
 	if err != nil {
 		return nil, err
 	}
-	return &store.UserGitHubOAuthTokens{AccessEnc: a, RefreshEnc: r, AccessExpiresAt: g.AccessExp, RefreshExpiresAt: g.RefreshExp}, nil
+	return &store.UserGitHubOAuthTokens{IssuerAPIBase: normalizeGitHubAPIBase(cfg.APIBase), AccessEnc: a, RefreshEnc: r, AccessExpiresAt: g.AccessExp, RefreshExpiresAt: g.RefreshExp}, nil
 }
 
 // countLiveUserModeAgents counts the user's agents (including --allow-progeny
@@ -429,7 +431,7 @@ func (s *Server) connectGitHubOAuth(ctx context.Context, cfg githubOAuthSettings
 				oldAccess = plain
 			}
 		}
-		sealed, err := s.sealGrant(g)
+		sealed, err := s.sealGrant(cfg, g)
 		if err != nil {
 			return oauthErr(http.StatusServiceUnavailable, "github_oauth_not_configured", "GitHub OAuth is not configured")
 		}
@@ -548,7 +550,7 @@ func (s *Server) rotateLocked(ctx context.Context, cfg githubOAuthSettings, row 
 		s.bestEffortRevoke(ctx, cfg, "token", resp.AccessToken)
 		return nil, 0, ErrGitHubOAuthMisconfigured
 	}
-	sealed, err := s.sealGrant(g)
+	sealed, err := s.sealGrant(cfg, g)
 	if err != nil {
 		s.abandonRotatedGrant(base, cfg, row, guardStatus, g, "refresh_seal_failed")
 		return nil, 0, ErrGitHubTokenUnavailable

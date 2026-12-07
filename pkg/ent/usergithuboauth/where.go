@@ -91,6 +91,11 @@ func NoreplyEmail(v string) predicate.UserGitHubOAuth {
 	return predicate.UserGitHubOAuth(sql.FieldEQ(FieldNoreplyEmail, v))
 }
 
+// IssuerAPIBase applies equality check predicate on the "issuer_api_base" field. It's identical to IssuerAPIBaseEQ.
+func IssuerAPIBase(v string) predicate.UserGitHubOAuth {
+	return predicate.UserGitHubOAuth(sql.FieldEQ(FieldIssuerAPIBase, v))
+}
+
 // AccessTokenEnc applies equality check predicate on the "access_token_enc" field. It's identical to AccessTokenEncEQ.
 func AccessTokenEnc(v string) predicate.UserGitHubOAuth {
 	return predicate.UserGitHubOAuth(sql.FieldEQ(FieldAccessTokenEnc, v))
@@ -569,6 +574,71 @@ func NoreplyEmailEqualFold(v string) predicate.UserGitHubOAuth {
 // NoreplyEmailContainsFold applies the ContainsFold predicate on the "noreply_email" field.
 func NoreplyEmailContainsFold(v string) predicate.UserGitHubOAuth {
 	return predicate.UserGitHubOAuth(sql.FieldContainsFold(FieldNoreplyEmail, v))
+}
+
+// IssuerAPIBaseEQ applies the EQ predicate on the "issuer_api_base" field.
+func IssuerAPIBaseEQ(v string) predicate.UserGitHubOAuth {
+	return predicate.UserGitHubOAuth(sql.FieldEQ(FieldIssuerAPIBase, v))
+}
+
+// IssuerAPIBaseNEQ applies the NEQ predicate on the "issuer_api_base" field.
+func IssuerAPIBaseNEQ(v string) predicate.UserGitHubOAuth {
+	return predicate.UserGitHubOAuth(sql.FieldNEQ(FieldIssuerAPIBase, v))
+}
+
+// IssuerAPIBaseIn applies the In predicate on the "issuer_api_base" field.
+func IssuerAPIBaseIn(vs ...string) predicate.UserGitHubOAuth {
+	return predicate.UserGitHubOAuth(sql.FieldIn(FieldIssuerAPIBase, vs...))
+}
+
+// IssuerAPIBaseNotIn applies the NotIn predicate on the "issuer_api_base" field.
+func IssuerAPIBaseNotIn(vs ...string) predicate.UserGitHubOAuth {
+	return predicate.UserGitHubOAuth(sql.FieldNotIn(FieldIssuerAPIBase, vs...))
+}
+
+// IssuerAPIBaseGT applies the GT predicate on the "issuer_api_base" field.
+func IssuerAPIBaseGT(v string) predicate.UserGitHubOAuth {
+	return predicate.UserGitHubOAuth(sql.FieldGT(FieldIssuerAPIBase, v))
+}
+
+// IssuerAPIBaseGTE applies the GTE predicate on the "issuer_api_base" field.
+func IssuerAPIBaseGTE(v string) predicate.UserGitHubOAuth {
+	return predicate.UserGitHubOAuth(sql.FieldGTE(FieldIssuerAPIBase, v))
+}
+
+// IssuerAPIBaseLT applies the LT predicate on the "issuer_api_base" field.
+func IssuerAPIBaseLT(v string) predicate.UserGitHubOAuth {
+	return predicate.UserGitHubOAuth(sql.FieldLT(FieldIssuerAPIBase, v))
+}
+
+// IssuerAPIBaseLTE applies the LTE predicate on the "issuer_api_base" field.
+func IssuerAPIBaseLTE(v string) predicate.UserGitHubOAuth {
+	return predicate.UserGitHubOAuth(sql.FieldLTE(FieldIssuerAPIBase, v))
+}
+
+// IssuerAPIBaseContains applies the Contains predicate on the "issuer_api_base" field.
+func IssuerAPIBaseContains(v string) predicate.UserGitHubOAuth {
+	return predicate.UserGitHubOAuth(sql.FieldContains(FieldIssuerAPIBase, v))
+}
+
+// IssuerAPIBaseHasPrefix applies the HasPrefix predicate on the "issuer_api_base" field.
+func IssuerAPIBaseHasPrefix(v string) predicate.UserGitHubOAuth {
+	return predicate.UserGitHubOAuth(sql.FieldHasPrefix(FieldIssuerAPIBase, v))
+}
+
+// IssuerAPIBaseHasSuffix applies the HasSuffix predicate on the "issuer_api_base" field.
+func IssuerAPIBaseHasSuffix(v string) predicate.UserGitHubOAuth {
+	return predicate.UserGitHubOAuth(sql.FieldHasSuffix(FieldIssuerAPIBase, v))
+}
+
+// IssuerAPIBaseEqualFold applies the EqualFold predicate on the "issuer_api_base" field.
+func IssuerAPIBaseEqualFold(v string) predicate.UserGitHubOAuth {
+	return predicate.UserGitHubOAuth(sql.FieldEqualFold(FieldIssuerAPIBase, v))
+}
+
+// IssuerAPIBaseContainsFold applies the ContainsFold predicate on the "issuer_api_base" field.
+func IssuerAPIBaseContainsFold(v string) predicate.UserGitHubOAuth {
+	return predicate.UserGitHubOAuth(sql.FieldContainsFold(FieldIssuerAPIBase, v))
 }
 
 // AccessTokenEncEQ applies the EQ predicate on the "access_token_enc" field.

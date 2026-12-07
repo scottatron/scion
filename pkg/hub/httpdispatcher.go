@@ -242,12 +242,10 @@ type HTTPAgentDispatcher struct {
 	// GitHubTokenPreference "user" (Server.EnsureFreshUserGitHubToken); nil
 	// fails such dispatches closed.
 	userGitHubTokens func(ctx context.Context, userID string) (*UserGitHubToken, error)
-	// userTokenHostMatchesApp reports whether the OAuth issuer is the GitHub
-	// instance the installation API targets; nil means no.
-	userTokenHostMatchesApp func() bool
-	// userTokenAPIBase returns the normalized OAuth API base recorded on the
-	// agent at user-mode delivery; nil records nothing.
-	userTokenAPIBase  func() string
+	// githubAppAPIBase returns the normalized API base of the GitHub instance
+	// the installation targets; user-mode delivery requires the grant's
+	// issuer to equal it, and nil fails delivery closed.
+	githubAppAPIBase  func() string
 	hubEndpoint       string               // Hub endpoint URL for agents to call back
 	agentEndpoint     string               // Optional override of hubEndpoint for SCION_HUB_ENDPOINT only
 	hubName           string               // Hub display name for agent log labeling

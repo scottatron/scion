@@ -331,6 +331,13 @@ func normalizeGitHubAPIBase(base string) string {
 	return base
 }
 
+// githubAppAPIBase is the normalized API base of the live installation host.
+func (s *Server) githubAppAPIBase() string {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return normalizeGitHubAPIBase(s.config.GitHubAppConfig.APIBaseURL)
+}
+
 // oauthAPIBase is the normalized API base of the live OAuth instance.
 func (s *Server) oauthAPIBase() string {
 	s.mu.RLock()
