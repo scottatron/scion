@@ -303,7 +303,7 @@ func TestUserModeCreate_AutomaticDefaultOnlyForRefreshCapableRoles(t *testing.T)
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
 	p := setupCreateAgentProject(t, e.st)
 	grantProjectRole(t, e.st, e.user.ID, p.ID, store.ProjectRoleMember)
-	p.GitRemote = "https://github.com/acme/widgets.git"
+	p.GitRemote = "https://github.test/acme/widgets.git"
 	require.NoError(t, e.st.UpdateProject(context.Background(), p))
 
 	create := func(name string, extra map[string]any) *store.Agent {
