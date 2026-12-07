@@ -1057,7 +1057,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	}
 	req.Persistence = dispatchPersistence(agent)
 	req.HomeFiles = createHomeFilesFromContext(ctx)
-	req.GitHubTokenInstallationOnly = usesInstallationGitHubToken(agent)
+	req.GitHubTokenInstallationOnly = usesClosedGitHubTokenDoors(agent)
 
 	// Propagate attach mode from applied config
 	if agent.AppliedConfig != nil {
@@ -4661,7 +4661,7 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		NoAuth:                      launchesWithoutCredentials(agent),
 		PriorStatus:                 priorStatus,
 		WakeForMessage:              opts.WakeForMessage,
-		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),
+		GitHubTokenInstallationOnly: usesClosedGitHubTokenDoors(agent),
 		GitSSH:                      startEnv.gitSSH,
 	}
 	extras.TemplateID, extras.TemplateHash = dispatchTemplateIdentity(agent)
@@ -4995,7 +4995,7 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 		PreviousProjectIDs:          d.previousProjectIDs(ctx, projectInfo),
 		NoAuth:                      launchesWithoutCredentials(agent),
 		PriorStatus:                 priorStatus,
-		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),
+		GitHubTokenInstallationOnly: usesClosedGitHubTokenDoors(agent),
 		GitSSH:                      startEnv.gitSSH,
 	}
 	extras.TemplateID, extras.TemplateHash = dispatchTemplateIdentity(agent)
