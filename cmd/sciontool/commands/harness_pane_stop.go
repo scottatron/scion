@@ -78,11 +78,24 @@ func (s *harnessPaneStopper) StopHarnessPane(ctx context.Context) error {
 		}
 	}
 	out, err := s.tmux(ctx, s.uid, s.gid, "respawn-pane", "-k", "-t", harnessPaneTarget, placeholderCommand())
+	if err != nil {
+		if isMissingPaneOutput(out) {
+			return nil
+		}
+		return fmt.Errorf("respawning harness pane with placeholder: %w", err)
+	}
+	// The shell window was started with the launch-time tokens in its
+	// environment. Restart it so it gets a fresh shell from the scrubbed tmux
+	// environment; this ends any process running in it.
+	out, err = s.tmux(ctx, s.uid, s.gid, "respawn-pane", "-k", "-t", shellPaneTarget)
 	if err == nil || isMissingPaneOutput(out) {
 		return nil
 	}
-	return fmt.Errorf("respawning harness pane with placeholder: %w", err)
+	return fmt.Errorf("respawning shell pane: %w", err)
 }
+
+// shellPaneTarget is the interactive shell window created next to the harness.
+const shellPaneTarget = "scion:shell"
 
 // harnessSessionName is the tmux session holding the harness window.
 const harnessSessionName = "scion"
