@@ -1105,7 +1105,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	if d.tokenGenerator != nil {
 		grant, err := authorizeAgentTokenAt(ctx, d.tokenGenerator, d.store, agent, mintSiteCreate)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", callerName, err)
+			return nil, fmt.Errorf("%s: %w (%w)", callerName, err, errStartRequestNotSent)
 		}
 		req.tokenGrant = grant
 		d.recordDroppedScopeWarnings(ctx, agent, grant)
@@ -1142,7 +1142,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 		workspace := effectiveDispatchWorkspace(agent.AppliedConfig.Workspace, projectInfo.projectPath)
 		wsSpec := workspaceSpecFor(agent, projectInfo)
 		if err := checkDispatchCloneURLs(wsSpec); err != nil {
-			return nil, fmt.Errorf("%s: %w", callerName, err)
+			return nil, fmt.Errorf("%s: %w (%w)", callerName, err, errStartRequestNotSent)
 		}
 		var remoteGCPIdentity *RemoteGCPIdentityConfig
 		if gcpID := agent.AppliedConfig.GCPIdentity; gcpID != nil {
@@ -1532,7 +1532,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	}
 	injRes := d.runCredentialInjectors(ctx, &injReq)
 	if err := injRes.Err(); err != nil {
-		return nil, fmt.Errorf("%s: %w", callerName, err)
+		return nil, fmt.Errorf("%s: %w (%w)", callerName, err, errStartRequestNotSent)
 	}
 	req.ResolvedEnv = injReq.ResolvedEnv
 	req.EnvClassifications = injReq.EnvClassifications
@@ -1553,7 +1553,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	if req.Config != nil {
 		gitSSH, err := d.resolveDispatchGitSSH(ctx, agent, projectInfo.gitRemote, req.Config.GitClone, req.Config.SharedWorkspaceClone)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", callerName, err)
+			return nil, fmt.Errorf("%s: %w (%w)", callerName, err, errStartRequestNotSent)
 		}
 		if gitSSH != nil {
 			req.GitSSH = gitSSH
@@ -4206,7 +4206,7 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	}
 	wsSpec := workspaceSpecFor(agent, projectInfo)
 	if err := checkDispatchCloneURLs(wsSpec); err != nil {
-		return startEnvResult{}, fmt.Errorf("%s: %w", caller, err)
+		return startEnvResult{}, fmt.Errorf("%s: %w (%w)", caller, err, errStartRequestNotSent)
 	}
 	switch resolvedMode {
 	case store.SharingModeClonePerAgent, store.SharingModeWorktreePerAgent:
@@ -4247,7 +4247,7 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	if d.tokenGenerator != nil {
 		grant, err := authorizeAgentTokenAt(ctx, d.tokenGenerator, d.store, agent, site)
 		if err != nil {
-			return startEnvResult{}, fmt.Errorf("%s: %w", caller, err)
+			return startEnvResult{}, fmt.Errorf("%s: %w (%w)", caller, err, errStartRequestNotSent)
 		}
 		tokenGrant = grant
 		d.recordDroppedScopeWarnings(ctx, agent, grant)
@@ -4288,7 +4288,7 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	}
 	injRes := d.runCredentialInjectors(ctx, &injReq)
 	if err := injRes.Err(); err != nil {
-		return startEnvResult{}, fmt.Errorf("%s: %w", caller, err)
+		return startEnvResult{}, fmt.Errorf("%s: %w (%w)", caller, err, errStartRequestNotSent)
 	}
 	resolvedEnv = injReq.ResolvedEnv
 	envClassifications = injReq.EnvClassifications

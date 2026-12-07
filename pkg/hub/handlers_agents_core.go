@@ -3872,7 +3872,7 @@ func (s *Server) createAgentInProject(
 					// dispatched. Rolled back as a failed intent write.
 					failCreate(createRollback{Stage: createStageRunIntent, Cause: err}, func() { writeRunIntentError(w, err, agent.ID) })
 					return
-				} else if !errors.Is(err, store.ErrDeleteInProgress) && s.writeStartClaimError(ctx, w, err, agent.ID) {
+				} else if !errors.Is(err, store.ErrDeleteInProgress) && !isGitHubAuthRequired(err) && s.writeStartClaimError(ctx, w, err, agent.ID) {
 					// Refused by the start claim before dispatch (held, or
 					// not eligible), or the claim was lost while the create
 					// ran: a stop superseded it, and whatever was
@@ -3981,7 +3981,7 @@ func (s *Server) createAgentInProject(
 					// dispatched. Rolled back as a failed intent write.
 					failCreate(createRollback{Stage: createStageRunIntent, Cause: err}, func() { writeRunIntentError(w, err, agent.ID) })
 					return
-				} else if !errors.Is(err, store.ErrDeleteInProgress) && s.writeStartClaimError(ctx, w, err, agent.ID) {
+				} else if !errors.Is(err, store.ErrDeleteInProgress) && !isGitHubAuthRequired(err) && s.writeStartClaimError(ctx, w, err, agent.ID) {
 					// Refused by the start claim before dispatch (held, or
 					// not eligible), or the claim was lost while the create
 					// ran: a stop superseded it, and whatever was
