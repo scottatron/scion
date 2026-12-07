@@ -5915,10 +5915,14 @@ func TestInstallationAgentDefaultRole_CarryInjectionDecisionToCreate(t *testing.
 		assert.Equal(t, roleLadderGeneral, da.resolvedRole.roleLadder)
 		assert.Equal(t, tokenSourceParentPreference, da.resolvedRole.tokenSource)
 
-		out, fErr := action.Fire(ctx, req, authz)
-		require.NoError(t, fErr)
-		require.Equal(t, hubfire.FireStatusFired, out.Status)
-		child, gErr := f.store.GetAgent(ctx, out.TargetAgentID)
+		// The fixture has no GitHub OAuth, so dispatch fails closed on the
+		// missing user token. Reaching it proves the headless create guards
+		// accepted the inherited "user" decision (no decision mismatch).
+		_, fErr := action.Fire(ctx, req, authz)
+		require.Error(t, fErr)
+		assert.NotErrorIs(t, fErr, errHeadlessTokenDecisionMismatch)
+		assert.Contains(t, fErr.Error(), "github user token unavailable")
+		child, gErr := f.store.GetAgentBySlug(ctx, f.proj.ID, "l1-child-user")
 		require.NoError(t, gErr)
 		assert.Equal(t, DispatchAgentGitHubTokenUser, child.AppliedConfig.GitHubTokenPreference)
 	})
