@@ -157,15 +157,15 @@ func (s *Server) buildPatchedAppliedConfig(ctx context.Context, agent *store.Age
 	// installation-only agent back to user_preferred. "user" is equally
 	// sticky (installation wins if both somehow appear).
 	githubTokenPref := createInputs.GitHubTokenPreference
-	if old.GitHubTokenPreference == DispatchAgentGitHubTokenUser ||
-		createInputs.GitHubTokenPreference == DispatchAgentGitHubTokenUser {
-		githubTokenPref = DispatchAgentGitHubTokenUser
-		createInputs.GitHubTokenPreference = DispatchAgentGitHubTokenUser
-	}
-	if old.GitHubTokenPreference == DispatchAgentGitHubTokenInstallation ||
-		createInputs.GitHubTokenPreference == DispatchAgentGitHubTokenInstallation {
+	switch {
+	case old.GitHubTokenPreference == DispatchAgentGitHubTokenInstallation ||
+		createInputs.GitHubTokenPreference == DispatchAgentGitHubTokenInstallation:
 		githubTokenPref = DispatchAgentGitHubTokenInstallation
 		createInputs.GitHubTokenPreference = DispatchAgentGitHubTokenInstallation
+	case old.GitHubTokenPreference == DispatchAgentGitHubTokenUser ||
+		createInputs.GitHubTokenPreference == DispatchAgentGitHubTokenUser:
+		githubTokenPref = DispatchAgentGitHubTokenUser
+		createInputs.GitHubTokenPreference = DispatchAgentGitHubTokenUser
 	}
 
 	fresh := &store.AgentAppliedConfig{

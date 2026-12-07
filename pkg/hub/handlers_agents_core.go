@@ -7675,7 +7675,10 @@ func dispatchCreateErrorResponseForBroker(w http.ResponseWriter, err error, agen
 		return
 	}
 
+	var authRequired *githubAuthRequiredError
 	switch {
+	case errors.As(err, &authRequired):
+		writeGitHubAuthRequired(w, authRequired)
 	case relayDispatchRefusal(w, err):
 		// Response already written.
 	case relayWorkspaceStorageUnconfigured(w, err):
