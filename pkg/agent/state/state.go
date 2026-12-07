@@ -1115,6 +1115,11 @@ func (s AgentState) DisplayStatus() string {
 	return string(s.Phase)
 }
 
+// GitHubAuthRequiredMessage is the status message sciontool reports with
+// ActivityGitHubAuthRequired. The store clears it when the agent reports any
+// other activity.
+const GitHubAuthRequiredMessage = "Connect GitHub to continue"
+
 // StalledNoHookActivityHint is the status message set by the Hub stall
 // detector when an agent stalls without having reported any harness hook
 // event since start (ptone/scion#4556).
