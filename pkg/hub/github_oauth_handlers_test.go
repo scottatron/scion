@@ -178,7 +178,7 @@ func newGHOAuthEnv(t *testing.T) *ghOAuthEnv {
 	srv.cipher = ciphertest.Legacy()
 	srv.config.GitHubAppConfig = GitHubAppServerConfig{
 		AppID: 7, OAuthClientID: "Iv1.test", OAuthClientSecretPath: secretPath,
-		OAuthRedirectURL: "https://hub.test/api/v1/github-oauth/callback", OAuthAPIBaseURL: "https://api.github.test",
+		OAuthRedirectURL: "https://hub.test/api/v1/github-oauth/callback", OAuthAPIBaseURL: "https://api.github.test", APIBaseURL: "https://api.github.test",
 	}
 	gh := newFakeOAuthGitHub()
 	srv.githubOAuthClient = &http.Client{Transport: gh}
