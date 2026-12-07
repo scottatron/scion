@@ -175,6 +175,13 @@ type BrokerCapabilities struct {
 	// passthrough and non-Hub config/bundle injection for blocked GitHub token
 	// keys (ptone/scion#8058).
 	GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+	// GitHubUserTokenSync indicates this broker injects a sciontool that
+	// follows the heartbeat token generation (refresh) and performs the
+	// disconnect cutoff, which per-user OAuth ("user") GitHub tokens require.
+	// GitHubTokenInstallationOnly only guarantees credential filtering. The
+	// broker supplies the agent's sciontool, so this capability is also the
+	// agent-image compatibility boundary.
+	GitHubUserTokenSync bool `json:"githubUserTokenSync,omitempty"`
 	// HubGHCredentialRef indicates this broker populates githubCredentialRef
 	// on Hub-resolved gh:// skills so it resolves GH_* project PATs locally
 	// when the Hub omits DownloadToken (ptone/scion#9549).

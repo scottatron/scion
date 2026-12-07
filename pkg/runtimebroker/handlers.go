@@ -480,6 +480,8 @@ func (s *Server) handleInfo(w http.ResponseWriter, r *http.Request) {
 			HomeFiles: true,
 			// Installation-only GitHub token host-env passthrough guard (ptone/scion#8058).
 			GitHubTokenInstallationOnly: true,
+			// User OAuth token sync and disconnect cutoff.
+			GitHubUserTokenSync: true,
 			// Broker-side GH_* credential lookup for PAT-resolved Hub gh:// skills (ptone/scion#9549).
 			HubGHCredentialRef: true,
 			// Project SSH key delivery over dispatch without host SSH fallback (ptone/scion#1421).
