@@ -267,3 +267,33 @@ func TestUserModeCreate_ChildOfNonUserParentCannotBecomeUser(t *testing.T) {
 	assert.Equal(t, http.StatusForbidden, rec.Code, rec.Body.String())
 	assert.NotContains(t, rec.Body.String(), "ghu_")
 }
+
+func TestUserModeRefresh_CutoffSurvivesUnreadableOAuthConfig(t *testing.T) {
+	for _, status := range []string{"unconnected", "revoking", store.GitHubOAuthStatusReauthRequired} {
+		t.Run(status, func(t *testing.T) {
+			e := newGHOAuthEnv(t)
+			if status != "unconnected" {
+				require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+				row := e.row()
+				st := store.GitHubOAuthStatusReauthRequired
+				if status == "revoking" {
+					st = store.GitHubOAuthStatusRevoking
+				}
+				ok, err := e.srv.githubOAuthStore().UpdateUserGitHubOAuth(context.Background(), e.user.ID,
+					store.UserGitHubOAuthCond{Generation: row.Generation}, store.UserGitHubOAuthPatch{Status: st})
+				require.NoError(t, err)
+				require.True(t, ok)
+			}
+			a := newUserModeAgent(t, e, []string{e.user.ID})
+			e.srv.cipher = nil // OAuth secret no longer readable
+
+			_, err := e.srv.EnsureFreshUserGitHubToken(context.Background(), e.user.ID)
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, ErrGitHubOAuthNotConfigured)
+
+			code, body := userModeRefresh(t, e, a, []string{e.user.ID})
+			assert.Equal(t, http.StatusUnauthorized, code, body)
+			assert.NotContains(t, body, "ghu_")
+		})
+	}
+}

@@ -38,7 +38,7 @@ func newUserModeAgent(t *testing.T, e *ghOAuthEnv, ancestry []string) *store.Age
 	a := &store.Agent{
 		ID: api.NewUUID(), Slug: "um-agent-" + api.NewUUID()[:8], Name: "um-agent", ProjectID: p.ID,
 		CreatedBy: e.user.ID, Ancestry: ancestry,
-		AppliedConfig: &store.AgentAppliedConfig{GitHubTokenPreference: DispatchAgentGitHubTokenUser},
+		AppliedConfig: &store.AgentAppliedConfig{GitHubTokenPreference: DispatchAgentGitHubTokenUser, AgentRole: string(AgentRoleBaseline)},
 	}
 	require.NoError(t, e.st.CreateAgent(ctx, a))
 	return a
@@ -121,4 +121,28 @@ func TestUserModeDispatch_InjectsBrokerTokenStripsDoorsFailsClosed(t *testing.T)
 	_, _, err = d.deliverUserGitHubToken(context.Background(), a, env, &cls, nil, nil, "test")
 	require.Error(t, err)
 	assert.NotContains(t, env, "GITHUB_TOKEN")
+}
+
+func TestUserModeDispatch_RefusesRolesWithoutRefreshScope(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken}
+	for _, role := range []AgentRole{AgentRoleNone, AgentRoleReadOnly} {
+		a := newUserModeAgent(t, e, []string{e.user.ID})
+		a.AppliedConfig.AgentRole = string(role)
+		env := map[string]string{}
+		cls := map[string]api.EnvKind{}
+		_, _, err := d.deliverUserGitHubToken(context.Background(), a, env, &cls, nil, nil, "test")
+		require.ErrorIs(t, err, errUserModeRoleCannotRefresh, string(role))
+		assert.NotContains(t, env, "GITHUB_TOKEN")
+	}
+	for _, role := range []AgentRole{AgentRoleBaseline, AgentRoleFull} {
+		a := newUserModeAgent(t, e, []string{e.user.ID})
+		a.AppliedConfig.AgentRole = string(role)
+		env := map[string]string{}
+		cls := map[string]api.EnvKind{}
+		_, _, err := d.deliverUserGitHubToken(context.Background(), a, env, &cls, nil, nil, "test")
+		require.NoError(t, err, string(role))
+		assert.NotEmpty(t, env["GITHUB_TOKEN"])
+	}
 }
