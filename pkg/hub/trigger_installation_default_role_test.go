@@ -5897,6 +5897,11 @@ func TestInstallationAgentDefaultRole_CarryInjectionDecisionToCreate(t *testing.
 	})
 
 	t.Run("user_mode_parent_trigger_creates_child_inheriting_user", func(t *testing.T) {
+		broker, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
+		require.NoError(t, err)
+		broker.Capabilities = &store.BrokerCapabilities{HomeFiles: true, GitHubTokenInstallationOnly: true, GitHubUserTokenSync: true}
+		require.NoError(t, f.store.UpdateRuntimeBroker(ctx, broker))
+
 		parent, ident := createParent(t, "l1-parent-user", DispatchAgentGitHubTokenUser)
 		req, fireAuth := buildTriggerFireReq(t, "l1-trig-user", DispatchAgentEventPayload{
 			AgentName:   "l1-child-user",

@@ -251,6 +251,48 @@ func TestUserModeDispatch_LineageAndActiveOriginChecked(t *testing.T) {
 	assert.NotContains(t, env, "GITHUB_TOKEN")
 }
 
+func TestUserModeLineage_RequiresLiveDelegationChainToOrigin(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	ctx := context.Background()
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, userTokenHostMatchesApp: e.srv.brokeredTokenMatchesAppHost}
+	inject := func(a *store.Agent) error {
+		req := &CredentialInjectionRequest{Agent: a, Operation: "start", ResolvedEnv: map[string]string{}}
+		_, err := githubCredentialInjector{}.Inject(ctx, d, req)
+		return err
+	}
+
+	ok := newUserModeAgent(t, e, []string{e.user.ID})
+	code, body := userModeRefresh(t, e, ok, []string{e.user.ID})
+	require.Equal(t, http.StatusOK, code, body)
+	require.NoError(t, inject(ok))
+
+	// Reincarnation by another user re-records the delegator but leaves
+	// Ancestry=[origin].
+	hijacked := newUserModeAgent(t, e, []string{e.user.ID})
+	edges, err := e.st.GetDelegationEdgesForDelegate(ctx, store.DelegationPrincipalAgent, hijacked.ID)
+	require.NoError(t, err)
+	require.Len(t, edges, 1)
+	_, err = e.st.DeactivateDelegationEdge(ctx, store.DelegationPrincipalAgent, hijacked.ID, edges[0].ID, store.Deactivation{Cause: store.EdgeDeactivationReincarnateReplaced, OpID: "op"})
+	require.NoError(t, err)
+	recordImageTestDelegationEdge(t, e.st, store.DelegationPrincipalUser, api.NewUUID(), store.DelegationPrincipalAgent, hijacked.ID, hijacked.ProjectID)
+
+	code, body = userModeRefresh(t, e, hijacked, []string{e.user.ID})
+	assert.Equal(t, http.StatusForbidden, code)
+	assert.NotContains(t, body, "ghu_")
+	err = inject(hijacked)
+	require.Error(t, err)
+	assert.ErrorIs(t, err, errUserModeLineage)
+
+	// No live edge at all denies too.
+	orphan := newUserModeAgent(t, e, []string{e.user.ID})
+	oe, err := e.st.GetDelegationEdgesForDelegate(ctx, store.DelegationPrincipalAgent, orphan.ID)
+	require.NoError(t, err)
+	_, err = e.st.DeactivateDelegationEdge(ctx, store.DelegationPrincipalAgent, orphan.ID, oe[0].ID, store.Deactivation{Cause: store.EdgeDeactivationReincarnateReplaced, OpID: "op"})
+	require.NoError(t, err)
+	assert.ErrorIs(t, verifyUserModeLineage(ctx, e.st, orphan), errUserModeLineage)
+}
+
 func TestUserModeCreate_ChildOfNonUserParentCannotBecomeUser(t *testing.T) {
 	e := newGHOAuthEnv(t)
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
