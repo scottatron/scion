@@ -1893,10 +1893,11 @@ func RunInit(args []string, opts InitRunOptions) int {
 							GitconfigPath:  filepath.Join(agentHome, ".gitconfig"),
 							PaneStopper:    newHarnessPaneStopper(targetUID, targetGID),
 							ReportActivity: gitHubAuthActivityReporter(hubClient, statusHandler),
-							OnCutoff: func() {
-								if !shellIsolation {
-									writeEnvFile(agentHome, targetUID, targetGID)
+							OnCutoff: func() error {
+								if shellIsolation {
+									return nil
 								}
+								return writeEnvFileErr(agentHome, targetUID, targetGID)
 							},
 							OnRefreshed: func(newToken string, newExpiry time.Time) {
 								log.Info("GitHub token refreshed, new expiry: %s", newExpiry.Format(time.RFC3339))
@@ -1924,10 +1925,11 @@ func RunInit(args []string, opts InitRunOptions) int {
 					GitconfigPath:  filepath.Join(agentHome, ".gitconfig"),
 					PaneStopper:    newHarnessPaneStopper(targetUID, targetGID),
 					ReportActivity: gitHubAuthActivityReporter(hubClient, statusHandler),
-					OnCutoff: func() {
-						if !shellIsolation {
-							writeEnvFile(agentHome, targetUID, targetGID)
+					OnCutoff: func() error {
+						if shellIsolation {
+							return nil
 						}
+						return writeEnvFileErr(agentHome, targetUID, targetGID)
 					},
 					OnRefreshed: func(newToken string, newExpiry time.Time) {
 						if !shellIsolation {
@@ -5041,6 +5043,12 @@ var scionDirOwnerUID = func(fd int) (uint32, error) {
 // file is sourced by the agent's .bashrc so that tool-spawned shell processes
 // recover the full environment.
 func writeEnvFile(agentHome string, uid, gid int) {
+	_ = writeEnvFileErr(agentHome, uid, gid)
+}
+
+// writeEnvFileErr is writeEnvFile reporting whether the env file was written
+// (the directory chown is best effort and not an error).
+func writeEnvFileErr(agentHome string, uid, gid int) error {
 	scionDir := filepath.Join(agentHome, ".scion")
 	// EnsureDirNoFollow resolves and creates (if missing) .scion via
 	// mkdirat, and returns an already-open O_NOFOLLOW fd for it. Chowning
@@ -5053,7 +5061,7 @@ func writeEnvFile(agentHome string, uid, gid int) {
 	scionDirFile, err := dirfd.EnsureDirNoFollow(scionDir, 0755)
 	if err != nil {
 		log.Error("Failed to create .scion dir for env file: %v", err)
-		return
+		return fmt.Errorf("creating .scion dir for env file: %w", err)
 	}
 	defer func() { _ = scionDirFile.Close() }()
 
@@ -5081,7 +5089,7 @@ func writeEnvFile(agentHome string, uid, gid int) {
 	// symlink between an old-style write+rename and a path-based chown.
 	if err := hub.WriteFileNoFollowChown(envPath, content, 0644, uid, gid); err != nil {
 		log.Error("Failed to write scion-env file: %v", err)
-		return
+		return fmt.Errorf("writing scion-env file: %w", err)
 	}
 
 	// Test-only seam: lets a test simulate the workload swapping out
@@ -5119,6 +5127,7 @@ func writeEnvFile(agentHome string, uid, gid int) {
 	}
 
 	log.Debug("Wrote %d env vars to %s", len(lines)-1, envPath)
+	return nil
 }
 
 // cloneUserIDs returns the identity gitCloneWorkspace runs git as: uid/gid,

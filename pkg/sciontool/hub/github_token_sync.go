@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	state "github.com/GoogleCloudPlatform/scion/pkg/agent/state"
@@ -34,10 +35,16 @@ const (
 	userTokenRefreshJitter = 5 * time.Minute
 
 	maxGitconfigSize = 1 << 20
-
-	githubRefreshBackoffBase = 30 * time.Second
-	githubRefreshBackoffMax  = 5 * time.Minute
 )
+
+// Atomic so tests can shorten the retry backoff while loops from earlier
+// tests are still winding down.
+var githubRefreshBackoffBase, githubRefreshBackoffMax atomic.Int64
+
+func init() {
+	githubRefreshBackoffBase.Store(int64(30 * time.Second))
+	githubRefreshBackoffMax.Store(int64(5 * time.Minute))
+}
 
 // HarnessRotator restarts the harness so it picks up a rotated GitHub token.
 // The default is a no-op; the harness wrapper implements the respawn.
@@ -167,12 +174,13 @@ func NextGitHubRefreshAt(expiry time.Time, userToken bool) time.Time {
 }
 
 func githubRefreshBackoff(fails int, retryAfter time.Duration) time.Duration {
-	d := githubRefreshBackoffBase
-	for i := 1; i < fails && d < githubRefreshBackoffMax; i++ {
+	maxD := time.Duration(githubRefreshBackoffMax.Load())
+	d := time.Duration(githubRefreshBackoffBase.Load())
+	for i := 1; i < fails && d < maxD; i++ {
 		d *= 2
 	}
-	if d > githubRefreshBackoffMax {
-		d = githubRefreshBackoffMax
+	if d > maxD {
+		d = maxD
 	}
 	if retryAfter > d {
 		d = retryAfter
@@ -338,17 +346,19 @@ func (c *Client) runGitHubTokenRefresh(ctx context.Context, config *GitHubTokenR
 			disarm()
 		}
 
-		if fromTimer && pendingCutoff && !s.stale() {
-			// Retry only the failed part of the cutoff; the credential and
-			// activity cutoff are already recorded.
+		if fromTimer && pendingCutoff {
+			// Retry the failed part of the cutoff on every backoff tick, even
+			// when a newer generation is waiting: a refresh that keeps failing
+			// must not leave the harness running. A successful refresh below
+			// can still recover.
 			if config.cutoff(ctx) {
 				pendingCutoff = false
 				fails = 0
-			} else {
+			} else if !s.stale() {
 				fails++
 				arm(time.Now().Add(githubRefreshBackoff(fails, 0)))
+				continue
 			}
-			continue
 		}
 
 		reqGen := s.requestGeneration()
@@ -388,7 +398,8 @@ func (c *Client) runGitHubTokenRefresh(ctx context.Context, config *GitHubTokenR
 			}
 			fails++
 			var ra time.Duration
-			if re != nil {
+			// A pending cutoff retry must not wait out the Hub's Retry-After.
+			if re != nil && !pendingCutoff {
 				ra = re.RetryAfter
 			}
 			arm(time.Now().Add(githubRefreshBackoff(fails, ra)))
@@ -480,7 +491,17 @@ func (config *GitHubTokenRefreshConfig) cutoff(ctx context.Context) bool {
 		}
 	}
 	_ = os.Unsetenv("GITHUB_TOKEN")
-	if config.PaneStopper != nil {
+	// Scrub the sourced env file before any shell or harness is respawned,
+	// or the new shell could reload the old token from it.
+	scrubbed := true
+	if config.OnCutoff != nil {
+		if err := config.OnCutoff(); err != nil {
+			config.onError(fmt.Errorf("failed to scrub env file on cutoff: %w", err))
+			ok = false
+			scrubbed = false
+		}
+	}
+	if config.PaneStopper != nil && scrubbed {
 		if err := config.PaneStopper.StopHarnessPane(ctx); err != nil {
 			config.onError(fmt.Errorf("failed to stop harness pane: %w", err))
 			ok = false
@@ -488,9 +509,6 @@ func (config *GitHubTokenRefreshConfig) cutoff(ctx context.Context) bool {
 	}
 	if config.ReportActivity != nil {
 		config.ReportActivity(ctx, state.ActivityGitHubAuthRequired, GitHubAuthRequiredMessage)
-	}
-	if config.OnCutoff != nil {
-		config.OnCutoff()
 	}
 	return ok
 }
