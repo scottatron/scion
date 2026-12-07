@@ -33,8 +33,15 @@ func newUserModeAgent(t *testing.T, e *ghOAuthEnv, ancestry []string) *store.Age
 	t.Helper()
 	ctx := context.Background()
 	p := &store.Project{ID: api.NewUUID(), Name: "um-proj", Slug: "um-proj-" + api.NewUUID()[:8]}
-	require.NoError(t, e.st.CreateProject(ctx, p))
-	grantProjectAccessOnly(t, e.st, e.user.ID, p.ID)
+	if len(ancestry) > 1 {
+		// A delegation chain lives in one project.
+		parent, err := e.st.GetAgent(ctx, ancestry[len(ancestry)-1])
+		require.NoError(t, err)
+		p.ID = parent.ProjectID
+	} else {
+		require.NoError(t, e.st.CreateProject(ctx, p))
+		grantProjectAccessOnly(t, e.st, e.user.ID, p.ID)
+	}
 	a := &store.Agent{
 		ID: api.NewUUID(), Slug: "um-agent-" + api.NewUUID()[:8], Name: "um-agent", ProjectID: p.ID,
 		CreatedBy: e.user.ID, Ancestry: ancestry,
