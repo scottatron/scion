@@ -1825,6 +1825,12 @@ func RunInit(args []string, opts InitRunOptions) int {
 		if (hub.IsGitHubAppEnabled() || userTokenMode) && hubClient != nil && hubClient.IsConfigured() {
 			tokenPath := hub.GitHubTokenPath()
 
+			if id := userModeGitIdentity(); userTokenMode && id != nil {
+				if err := hub.SyncGitIdentity(filepath.Join(agentHome, ".gitconfig"), id, targetUID, targetGID); err != nil {
+					log.Error("Failed to sync launch git identity: %v", err)
+				}
+			}
+
 			// Write the initial token to the token file so consumers can read it.
 			// Init runs as root, so chown the file to the scion user so the
 			// credential helper (which runs as the scion user) can read it.
@@ -4294,12 +4300,20 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 		return fmt.Errorf("git checkout failed: %s", sanitizeGitOutput(string(out), token))
 	}
 
-	// Configure git identity
+	// Configure git identity. In user mode the launching user's identity goes
+	// in ~/.gitconfig (where token refresh keeps it current) and no repo-local
+	// identity is written, since that would override it.
 	gitConfigs := []struct {
 		key, value string
 	}{
 		{"user.name", fmt.Sprintf("Scion Agent (%s)", agentName)},
 		{"user.email", "agent@scion.dev"},
+	}
+	if id := userModeGitIdentity(); id != nil {
+		gitConfigs = nil
+		if err := hub.SyncGitIdentity(filepath.Join(agentHome, ".gitconfig"), id, uid, gid); err != nil {
+			log.Error("Failed to sync launch git identity: %v", err)
+		}
 	}
 	for _, cfg := range gitConfigs {
 		cfgCmd, err := newInitGitCommand("-C", workspacePath, "config", cfg.key, cfg.value)
@@ -5617,4 +5631,14 @@ func maxDurationLimit(s string) (time.Duration, bool, error) {
 		return 0, false, err
 	}
 	return d, d > 0, nil
+}
+
+// userModeGitIdentity returns the launching user's git identity from the
+// environment the Hub sets for user-mode agents, or nil when absent.
+func userModeGitIdentity() *hub.GitHubGitIdentity {
+	name, email := os.Getenv("SCION_GITHUB_USER_NAME"), os.Getenv("SCION_GITHUB_USER_EMAIL")
+	if name == "" && email == "" {
+		return nil
+	}
+	return &hub.GitHubGitIdentity{Name: name, Email: email}
 }
