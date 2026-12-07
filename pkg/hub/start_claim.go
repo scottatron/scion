@@ -1305,3 +1305,12 @@ func (s *Server) releaseSupersededClaim(ctx context.Context, agentID, claimID st
 			return nil
 		})
 }
+
+// isGitHubAuthRequired reports whether err is a launch-time GitHub
+// reauthorization refusal. Create rolls the agent back before answering it
+// (dispatchCreateErrorResponseForBroker maps it to 409), so create skips the
+// start-claim shortcut for it.
+func isGitHubAuthRequired(err error) bool {
+	var authRequired *githubAuthRequiredError
+	return errors.As(err, &authRequired)
+}
