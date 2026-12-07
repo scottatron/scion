@@ -39,7 +39,7 @@ func setAccessExpiry(t *testing.T, e *ghOAuthEnv, exp time.Time) {
 	t.Helper()
 	row := e.row()
 	ok, err := e.srv.githubOAuthStore().UpdateUserGitHubOAuth(context.Background(), e.user.ID, store.UserGitHubOAuthCond{Generation: row.Generation},
-		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{AccessEnc: row.AccessTokenEnc, RefreshEnc: row.RefreshTokenEnc,
+		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{IssuerAPIBase: row.IssuerAPIBase, AccessEnc: row.AccessTokenEnc, RefreshEnc: row.RefreshTokenEnc,
 			AccessExpiresAt: exp, RefreshExpiresAt: time.Now().Add(30 * 24 * time.Hour)}})
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -180,7 +180,7 @@ func seedConnectedGHU(t *testing.T, srv *Server, st store.Store, userID, ghu str
 	now := time.Now()
 	updated, err := os_.UpdateUserGitHubOAuth(ctx, userID, store.UserGitHubOAuthCond{Generation: row.Generation},
 		store.UserGitHubOAuthPatch{Status: store.GitHubOAuthStatusConnected, BumpGeneration: true, ConnectedAt: &now,
-			Tokens: &store.UserGitHubOAuthTokens{AccessEnc: a, RefreshEnc: r, AccessExpiresAt: now.Add(8 * time.Hour), RefreshExpiresAt: now.Add(24 * time.Hour)}})
+			Tokens: &store.UserGitHubOAuthTokens{IssuerAPIBase: srv.oauthAPIBase(), AccessEnc: a, RefreshEnc: r, AccessExpiresAt: now.Add(8 * time.Hour), RefreshExpiresAt: now.Add(24 * time.Hour)}})
 	require.NoError(t, err)
 	require.True(t, updated)
 }
@@ -405,7 +405,7 @@ func TestGitHubAssociation_ReadModelNeverRotatesNearExpiry(t *testing.T) {
 	row, err := srv.githubOAuthStore().GetUserGitHubOAuth(context.Background(), ivyID)
 	require.NoError(t, err)
 	ok, err := srv.githubOAuthStore().UpdateUserGitHubOAuth(context.Background(), ivyID, store.UserGitHubOAuthCond{Generation: row.Generation},
-		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{AccessEnc: row.AccessTokenEnc, RefreshEnc: row.RefreshTokenEnc,
+		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{IssuerAPIBase: row.IssuerAPIBase, AccessEnc: row.AccessTokenEnc, RefreshEnc: row.RefreshTokenEnc,
 			AccessExpiresAt: time.Now().Add(time.Hour), RefreshExpiresAt: time.Now().Add(24 * time.Hour)}})
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -453,7 +453,7 @@ func TestGitHubAssociation_ExpiredGHUValidGHRIsUnverifiedNotDenied(t *testing.T)
 	row, err := srv.githubOAuthStore().GetUserGitHubOAuth(context.Background(), jackID)
 	require.NoError(t, err)
 	ok, err := srv.githubOAuthStore().UpdateUserGitHubOAuth(context.Background(), jackID, store.UserGitHubOAuthCond{Generation: row.Generation},
-		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{AccessEnc: row.AccessTokenEnc, RefreshEnc: row.RefreshTokenEnc,
+		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{IssuerAPIBase: row.IssuerAPIBase, AccessEnc: row.AccessTokenEnc, RefreshEnc: row.RefreshTokenEnc,
 			AccessExpiresAt: time.Now().Add(-time.Minute), RefreshExpiresAt: time.Now().Add(24 * time.Hour)}})
 	require.NoError(t, err)
 	require.True(t, ok)
