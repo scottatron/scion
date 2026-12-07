@@ -437,7 +437,7 @@ func (s *Server) handleUserGitHubTokenRefresh(w http.ResponseWriter, r *http.Req
 	w.Header().Set("Cache-Control", "no-store")
 	// The agent's credential helper targets the launch-time instance; never
 	// hand it a token from another one. Empty binding fails closed.
-	if bound := agentGitHubUserTokenAPIBase(agent); bound == "" || bound != tok.IssuerAPIBase || tok.IssuerAPIBase != s.githubAppAPIBase() {
+	if bound := agentGitHubUserTokenAPIBase(agent); bound == "" || bound != tok.IssuerAPIBase || tok.IssuerAPIBase != s.normalizedAppAPIBase() {
 		writeError(w, http.StatusConflict, "github_oauth_host_mismatch", "GitHub OAuth instance differs from the one this agent launched with", nil)
 		return
 	}

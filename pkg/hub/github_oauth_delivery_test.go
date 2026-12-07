@@ -45,7 +45,7 @@ func newUserModeAgent(t *testing.T, e *ghOAuthEnv, ancestry []string) *store.Age
 	a := &store.Agent{
 		ID: api.NewUUID(), Slug: "um-agent-" + api.NewUUID()[:8], Name: "um-agent", ProjectID: p.ID,
 		CreatedBy: e.user.ID, Ancestry: ancestry,
-		AppliedConfig: &store.AgentAppliedConfig{GitHubTokenPreference: DispatchAgentGitHubTokenUser, AgentRole: string(AgentRoleBaseline), GitHubUserTokenAPIBase: e.srv.githubAppAPIBase()},
+		AppliedConfig: &store.AgentAppliedConfig{GitHubTokenPreference: DispatchAgentGitHubTokenUser, AgentRole: string(AgentRoleBaseline), GitHubUserTokenAPIBase: e.srv.normalizedAppAPIBase()},
 	}
 	require.NoError(t, e.st.CreateAgent(ctx, a))
 	delegatorType, delegatorID := store.DelegationPrincipalUser, e.user.ID
@@ -98,13 +98,13 @@ func TestUserModeRefresh_OAuthHostBoundToLaunch(t *testing.T) {
 	assert.Contains(t, body, "github_oauth_host_mismatch")
 	assert.NotContains(t, body, "ghu_")
 
-	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.githubAppAPIBase}
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.normalizedAppAPIBase}
 	cls := map[string]api.EnvKind{}
 	_, _, err := d.deliverUserGitHubToken(context.Background(), a, map[string]string{}, &cls, nil, nil, "test")
 	require.NoError(t, err)
 	stored, err := e.st.GetAgent(context.Background(), a.ID)
 	require.NoError(t, err)
-	assert.Equal(t, e.srv.githubAppAPIBase(), stored.AppliedConfig.GitHubUserTokenAPIBase)
+	assert.Equal(t, e.srv.normalizedAppAPIBase(), stored.AppliedConfig.GitHubUserTokenAPIBase)
 
 	code, body = userModeRefresh(t, e, stored, chain)
 	require.Equal(t, http.StatusOK, code, body)
@@ -156,7 +156,7 @@ func TestUserModeDispatch_InjectsBrokerTokenStripsDoorsFailsClosed(t *testing.T)
 	e := newGHOAuthEnv(t)
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
 	a := newUserModeAgent(t, e, []string{e.user.ID})
-	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.githubAppAPIBase}
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.normalizedAppAPIBase}
 
 	env := map[string]string{"GITHUB_TOKEN": "ghp_pat", "GH_TOKEN": "x", "COPILOT_GITHUB_TOKEN": "y", "KEEP": "1"}
 	cls := map[string]api.EnvKind{}
@@ -178,7 +178,7 @@ func TestUserModeDispatch_InjectsBrokerTokenStripsDoorsFailsClosed(t *testing.T)
 func TestUserModeDispatch_RefusesRolesWithoutRefreshScope(t *testing.T) {
 	e := newGHOAuthEnv(t)
 	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
-	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.githubAppAPIBase}
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.normalizedAppAPIBase}
 	for _, role := range []AgentRole{AgentRoleNone, AgentRoleReadOnly} {
 		a := newUserModeAgent(t, e, []string{e.user.ID})
 		a.AppliedConfig.AgentRole = string(role)
@@ -205,7 +205,7 @@ func TestUserMode_OAuthHostMismatchFailsClosed(t *testing.T) {
 	a := newUserModeAgent(t, e, []string{e.user.ID})
 	e.srv.config.GitHubAppConfig.OAuthAPIBaseURL = "https://api.github.com"
 	e.srv.config.GitHubAppConfig.APIBaseURL = "https://ghes.example.com/api/v3"
-	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.githubAppAPIBase}
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.normalizedAppAPIBase}
 
 	env := map[string]string{"GITHUB_TOKEN": "ghp_pat"}
 	cls := map[string]api.EnvKind{}
@@ -221,7 +221,7 @@ func TestUserModeToken_BoundToGrantIssuer(t *testing.T) {
 	ctx := context.Background()
 	const ghes = "https://ghes.example.com/api/v3"
 	deliver := func(e *ghOAuthEnv, a *store.Agent) (map[string]string, error) {
-		d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.githubAppAPIBase}
+		d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, githubAppAPIBase: e.srv.normalizedAppAPIBase}
 		env := map[string]string{}
 		cls := map[string]api.EnvKind{}
 		_, _, err := d.deliverUserGitHubToken(ctx, a, env, &cls, nil, nil, "test")
@@ -231,7 +231,7 @@ func TestUserModeToken_BoundToGrantIssuer(t *testing.T) {
 	t.Run("same instance binds the grant issuer", func(t *testing.T) {
 		e := newGHOAuthEnv(t)
 		require.Equal(t, http.StatusFound, e.connect(e.user).Code)
-		issuer := e.srv.githubAppAPIBase()
+		issuer := e.srv.normalizedAppAPIBase()
 		assert.Equal(t, issuer, e.row().IssuerAPIBase)
 		a := newUserModeAgent(t, e, []string{e.user.ID})
 		a.AppliedConfig.GitHubUserTokenAPIBase = ""
