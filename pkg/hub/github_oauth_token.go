@@ -201,6 +201,11 @@ func (s *Server) userGitHubAccessTokenPeek(ctx context.Context, userID string) (
 	if err != nil || row.Status != store.GitHubOAuthStatusConnected {
 		return "", false
 	}
+	// Same issuer binding as EnsureFreshUserGitHubToken: a grant minted by
+	// another instance (or of unknown origin) is never usable here.
+	if row.IssuerAPIBase == "" || row.IssuerAPIBase != s.oauthAPIBase() {
+		return "", false
+	}
 	now := time.Now()
 	if row.AccessTokenEnc != "" && row.AccessTokenExpiresAt != nil && row.AccessTokenExpiresAt.After(now) {
 		if tok, err := s.cipher.Decrypt(row.AccessTokenEnc); err == nil && tok != "" {

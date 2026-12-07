@@ -304,6 +304,21 @@ func TestUserGitHubAccessTokenPeek_NeverRotates(t *testing.T) {
 	assert.Equal(t, 0, e.gh.refreshes)
 }
 
+func TestUserGitHubAccessTokenPeek_RequiresGrantIssuer(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	setAccessExpiry(t, e, time.Now().Add(time.Hour))
+	_, ok := e.srv.userGitHubAccessTokenPeek(context.Background(), e.user.ID)
+	require.True(t, ok)
+
+	const ghes = "https://ghes.example.com/api/v3"
+	e.srv.config.GitHubAppConfig.OAuthAPIBaseURL = ghes
+	e.srv.config.GitHubAppConfig.APIBaseURL = ghes
+	tok, ok := e.srv.userGitHubAccessTokenPeek(context.Background(), e.user.ID)
+	assert.False(t, ok, "grant from another instance is not peekable")
+	assert.Empty(t, tok)
+}
+
 func TestGitHubAssociation_StoredPATTakesPrecedenceOverGHU(t *testing.T) {
 	srv, st := testServer(t)
 	erinID := tid("erin")
@@ -384,7 +399,7 @@ func TestGitHubAssociation_GHUNotForwardedToDifferentInstance(t *testing.T) {
 	require.ErrorIs(t, err, errGitHubAssociationUnauthorized)
 	assert.Empty(t, token)
 	_, ok := srv.userGitHubAccessTokenPeek(context.Background(), hankID)
-	assert.True(t, ok)
+	assert.False(t, ok, "grant issued by another instance is not usable")
 	tok, has, err := srv.peekCreatorGitHubToken(context.Background(), p)
 	require.NoError(t, err)
 	assert.False(t, has)
