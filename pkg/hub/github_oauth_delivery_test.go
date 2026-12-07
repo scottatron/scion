@@ -41,6 +41,11 @@ func newUserModeAgent(t *testing.T, e *ghOAuthEnv, ancestry []string) *store.Age
 		AppliedConfig: &store.AgentAppliedConfig{GitHubTokenPreference: DispatchAgentGitHubTokenUser, AgentRole: string(AgentRoleBaseline)},
 	}
 	require.NoError(t, e.st.CreateAgent(ctx, a))
+	delegatorType, delegatorID := store.DelegationPrincipalUser, e.user.ID
+	if len(ancestry) > 1 {
+		delegatorType, delegatorID = store.DelegationPrincipalAgent, ancestry[len(ancestry)-1]
+	}
+	recordImageTestDelegationEdge(t, e.st, delegatorType, delegatorID, store.DelegationPrincipalAgent, a.ID, p.ID)
 	return a
 }
 
