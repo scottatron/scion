@@ -45,7 +45,7 @@ func newUserModeAgent(t *testing.T, e *ghOAuthEnv, ancestry []string) *store.Age
 	a := &store.Agent{
 		ID: api.NewUUID(), Slug: "um-agent-" + api.NewUUID()[:8], Name: "um-agent", ProjectID: p.ID,
 		CreatedBy: e.user.ID, Ancestry: ancestry,
-		AppliedConfig: &store.AgentAppliedConfig{GitHubTokenPreference: DispatchAgentGitHubTokenUser, AgentRole: string(AgentRoleBaseline)},
+		AppliedConfig: &store.AgentAppliedConfig{GitHubTokenPreference: DispatchAgentGitHubTokenUser, AgentRole: string(AgentRoleBaseline), GitHubUserTokenAPIBase: e.srv.oauthAPIBase()},
 	}
 	require.NoError(t, e.st.CreateAgent(ctx, a))
 	delegatorType, delegatorID := store.DelegationPrincipalUser, e.user.ID
@@ -83,6 +83,44 @@ func TestUserModeRefresh_ReturnsBrokerTokenNeverRefreshToken(t *testing.T) {
 	assert.NotEmpty(t, resp.ExpiresAt)
 	assert.NotEmpty(t, resp.GitIdentity)
 	assert.NotContains(t, body, "ghr_")
+}
+
+func TestUserModeRefresh_OAuthHostBoundToLaunch(t *testing.T) {
+	e := newGHOAuthEnv(t)
+	require.Equal(t, http.StatusFound, e.connect(e.user).Code)
+	a := newUserModeAgent(t, e, []string{e.user.ID})
+	a.AppliedConfig.GitHubUserTokenAPIBase = ""
+	require.NoError(t, e.st.UpdateAgent(context.Background(), a))
+	chain := []string{e.user.ID}
+
+	code, body := userModeRefresh(t, e, a, chain)
+	assert.Equal(t, http.StatusConflict, code, "unbound agent fails closed")
+	assert.Contains(t, body, "github_oauth_host_mismatch")
+	assert.NotContains(t, body, "ghu_")
+
+	d := &HTTPAgentDispatcher{store: e.st, userGitHubTokens: e.srv.EnsureFreshUserGitHubToken, userTokenHostMatchesApp: e.srv.brokeredTokenMatchesAppHost, userTokenAPIBase: e.srv.oauthAPIBase}
+	cls := map[string]api.EnvKind{}
+	_, _, err := d.deliverUserGitHubToken(context.Background(), a, map[string]string{}, &cls, nil, nil, "test")
+	require.NoError(t, err)
+	stored, err := e.st.GetAgent(context.Background(), a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, e.srv.oauthAPIBase(), stored.AppliedConfig.GitHubUserTokenAPIBase)
+
+	code, body = userModeRefresh(t, e, stored, chain)
+	require.Equal(t, http.StatusOK, code, body)
+	assert.Contains(t, body, "ghu_")
+
+	e.srv.config.GitHubAppConfig.OAuthAPIBaseURL = "https://ghes.example.com/api/v3"
+	e.srv.config.GitHubAppConfig.APIBaseURL = "https://ghes.example.com/api/v3"
+	code, body = userModeRefresh(t, e, stored, chain)
+	assert.Equal(t, http.StatusConflict, code)
+	assert.Contains(t, body, "github_oauth_host_mismatch")
+	assert.NotContains(t, body, "ghu_")
+
+	require.Equal(t, http.StatusNoContent, e.do(e.user, http.MethodDelete, "/api/v1/github-oauth", "", nil).Code)
+	code, body = userModeRefresh(t, e, stored, chain)
+	assert.Equal(t, http.StatusUnauthorized, code)
+	assert.Contains(t, body, "github_auth_disconnected")
 }
 
 func TestUserModeRefresh_DisconnectedAndForeignOrigin(t *testing.T) {

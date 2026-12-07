@@ -168,6 +168,7 @@ func (d *HTTPAgentDispatcher) deliverUserGitHubToken(
 		}
 		return resolvedSecrets, asNeededKeys, &githubUserTokenUnavailableError{cause: err}
 	}
+	d.bindUserTokenAPIBase(ctx, agent)
 	if resolvedEnv == nil {
 		return resolvedSecrets, asNeededKeys, nil
 	}
@@ -191,6 +192,34 @@ func (d *HTTPAgentDispatcher) deliverUserGitHubToken(
 		d.log.Debug(operation+": injected user GitHub token", "agent_id", agent.ID, "generation", tok.Generation)
 	}
 	return resolvedSecrets, asNeededKeys, nil
+}
+
+// bindUserTokenAPIBase records the OAuth instance the delivered token came
+// from on the agent's applied config, in memory (the dispatching caller
+// writes the config) and, when the stored row lags, directly so start and
+// restart paths that do not rewrite it still persist the binding. The direct
+// write is best-effort: a lost race leaves the caller's write to carry it.
+func (d *HTTPAgentDispatcher) bindUserTokenAPIBase(ctx context.Context, agent *store.Agent) {
+	if d.userTokenAPIBase == nil || agent.AppliedConfig == nil {
+		return
+	}
+	base := d.userTokenAPIBase()
+	agent.AppliedConfig.GitHubUserTokenAPIBase = base
+	if d.store == nil || agent.ID == "" {
+		return
+	}
+	fresh, err := d.store.GetAgent(ctx, agent.ID)
+	if err != nil || fresh.AppliedConfig == nil || fresh.AppliedConfig.GitHubUserTokenAPIBase == base {
+		return
+	}
+	fresh.AppliedConfig.GitHubUserTokenAPIBase = base
+	version, err := d.store.UpdateAgentConfig(ctx, fresh.ID, fresh.StateVersion, fresh.AppliedConfig, fresh.PendingConfig)
+	if err != nil {
+		return
+	}
+	if agent.StateVersion == fresh.StateVersion {
+		agent.StateVersion = version
+	}
 }
 
 // validGitHubTokenPreferenceInput reports whether v is an accepted create
@@ -402,6 +431,12 @@ func (s *Server) handleUserGitHubTokenRefresh(w http.ResponseWriter, r *http.Req
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	// The agent's credential helper targets the launch-time instance; never
+	// hand it a token from another one. Empty binding fails closed.
+	if bound := agentGitHubUserTokenAPIBase(agent); bound == "" || bound != s.oauthAPIBase() || !s.brokeredTokenMatchesAppHost() {
+		writeError(w, http.StatusConflict, "github_oauth_host_mismatch", "GitHub OAuth instance differs from the one this agent launched with", nil)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"token":        tok.Token,
 		"expires_at":   tok.ExpiresAt.UTC().Format(time.RFC3339),
@@ -409,4 +444,11 @@ func (s *Server) handleUserGitHubTokenRefresh(w http.ResponseWriter, r *http.Req
 		"generation":   tok.Generation,
 		"git_identity": tok.Identity,
 	})
+}
+
+func agentGitHubUserTokenAPIBase(agent *store.Agent) string {
+	if agent == nil || agent.AppliedConfig == nil {
+		return ""
+	}
+	return agent.AppliedConfig.GitHubUserTokenAPIBase
 }
