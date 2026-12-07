@@ -156,11 +156,11 @@ func (d *HTTPAgentDispatcher) deliverUserGitHubToken(
 	if d.userGitHubTokens == nil {
 		return resolvedSecrets, asNeededKeys, &githubUserTokenUnavailableError{cause: ErrGitHubOAuthNotConfigured}
 	}
-	// Clone credentials are bound to the installation host; a ghu_ issued by
-	// a different OAuth instance must never be sent there.
-	if d.userTokenHostMatchesApp == nil || !d.userTokenHostMatchesApp() {
+	if d.githubAppAPIBase == nil {
 		return resolvedSecrets, asNeededKeys, &githubUserTokenUnavailableError{cause: errUserModeOAuthHostMismatch}
 	}
+	// Snapshot the installation host once: clone credentials are bound to it.
+	appBase := d.githubAppAPIBase()
 	tok, err := d.userGitHubTokens(ctx, origin)
 	if err != nil {
 		if ae := githubAuthRequiredFromBrokerErr(err); ae != nil {
@@ -168,7 +168,12 @@ func (d *HTTPAgentDispatcher) deliverUserGitHubToken(
 		}
 		return resolvedSecrets, asNeededKeys, &githubUserTokenUnavailableError{cause: err}
 	}
-	d.bindUserTokenAPIBase(ctx, agent)
+	// The grant's own issuer is the source of truth: a ghu_ issued by a
+	// different instance than the installation host must never be sent there.
+	if tok.IssuerAPIBase == "" || tok.IssuerAPIBase != appBase {
+		return resolvedSecrets, asNeededKeys, &githubUserTokenUnavailableError{cause: errUserModeOAuthHostMismatch}
+	}
+	d.bindUserTokenAPIBase(ctx, agent, tok.IssuerAPIBase)
 	if resolvedEnv == nil {
 		return resolvedSecrets, asNeededKeys, nil
 	}
@@ -199,11 +204,10 @@ func (d *HTTPAgentDispatcher) deliverUserGitHubToken(
 // writes the config) and, when the stored row lags, directly so start and
 // restart paths that do not rewrite it still persist the binding. The direct
 // write is best-effort: a lost race leaves the caller's write to carry it.
-func (d *HTTPAgentDispatcher) bindUserTokenAPIBase(ctx context.Context, agent *store.Agent) {
-	if d.userTokenAPIBase == nil || agent.AppliedConfig == nil {
+func (d *HTTPAgentDispatcher) bindUserTokenAPIBase(ctx context.Context, agent *store.Agent, base string) {
+	if agent.AppliedConfig == nil {
 		return
 	}
-	base := d.userTokenAPIBase()
 	agent.AppliedConfig.GitHubUserTokenAPIBase = base
 	if d.store == nil || agent.ID == "" {
 		return
@@ -433,7 +437,7 @@ func (s *Server) handleUserGitHubTokenRefresh(w http.ResponseWriter, r *http.Req
 	w.Header().Set("Cache-Control", "no-store")
 	// The agent's credential helper targets the launch-time instance; never
 	// hand it a token from another one. Empty binding fails closed.
-	if bound := agentGitHubUserTokenAPIBase(agent); bound == "" || bound != s.oauthAPIBase() || !s.brokeredTokenMatchesAppHost() {
+	if bound := agentGitHubUserTokenAPIBase(agent); bound == "" || bound != tok.IssuerAPIBase || tok.IssuerAPIBase != s.githubAppAPIBase() {
 		writeError(w, http.StatusConflict, "github_oauth_host_mismatch", "GitHub OAuth instance differs from the one this agent launched with", nil)
 		return
 	}

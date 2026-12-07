@@ -35,6 +35,8 @@ type UserGitHubOAuth struct {
 	DisplayName *string `json:"display_name,omitempty"`
 	// NoreplyEmail holds the value of the "noreply_email" field.
 	NoreplyEmail *string `json:"noreply_email,omitempty"`
+	// IssuerAPIBase holds the value of the "issuer_api_base" field.
+	IssuerAPIBase string `json:"issuer_api_base,omitempty"`
 	// AccessTokenEnc holds the value of the "access_token_enc" field.
 	AccessTokenEnc *string `json:"-"`
 	// RefreshTokenEnc holds the value of the "refresh_token_enc" field.
@@ -88,7 +90,7 @@ func (*UserGitHubOAuth) scanValues(columns []string) ([]any, error) {
 		switch columns[i] {
 		case usergithuboauth.FieldGeneration, usergithuboauth.FieldGithubUserID:
 			values[i] = new(sql.NullInt64)
-		case usergithuboauth.FieldStatus, usergithuboauth.FieldStatusReason, usergithuboauth.FieldGithubLogin, usergithuboauth.FieldDisplayName, usergithuboauth.FieldNoreplyEmail, usergithuboauth.FieldAccessTokenEnc, usergithuboauth.FieldRefreshTokenEnc:
+		case usergithuboauth.FieldStatus, usergithuboauth.FieldStatusReason, usergithuboauth.FieldGithubLogin, usergithuboauth.FieldDisplayName, usergithuboauth.FieldNoreplyEmail, usergithuboauth.FieldIssuerAPIBase, usergithuboauth.FieldAccessTokenEnc, usergithuboauth.FieldRefreshTokenEnc:
 			values[i] = new(sql.NullString)
 		case usergithuboauth.FieldAccessTokenExpiresAt, usergithuboauth.FieldRefreshTokenExpiresAt, usergithuboauth.FieldConnectedAt, usergithuboauth.FieldLastRefreshedAt, usergithuboauth.FieldRefreshAttemptStartedAt, usergithuboauth.FieldStatusChangedAt, usergithuboauth.FieldCreatedAt, usergithuboauth.FieldUpdatedAt:
 			values[i] = new(sql.NullTime)
@@ -167,6 +169,12 @@ func (_m *UserGitHubOAuth) assignValues(columns []string, values []any) error {
 			} else if value.Valid {
 				_m.NoreplyEmail = new(string)
 				*_m.NoreplyEmail = value.String
+			}
+		case usergithuboauth.FieldIssuerAPIBase:
+			if value, ok := values[i].(*sql.NullString); !ok {
+				return fmt.Errorf("unexpected type %T for field issuer_api_base", values[i])
+			} else if value.Valid {
+				_m.IssuerAPIBase = value.String
 			}
 		case usergithuboauth.FieldAccessTokenEnc:
 			if value, ok := values[i].(*sql.NullString); !ok {
@@ -309,6 +317,9 @@ func (_m *UserGitHubOAuth) String() string {
 		builder.WriteString("noreply_email=")
 		builder.WriteString(*v)
 	}
+	builder.WriteString(", ")
+	builder.WriteString("issuer_api_base=")
+	builder.WriteString(_m.IssuerAPIBase)
 	builder.WriteString(", ")
 	builder.WriteString("access_token_enc=<sensitive>")
 	builder.WriteString(", ")

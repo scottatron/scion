@@ -170303,6 +170303,7 @@ type UserGitHubOAuthMutation struct {
 	github_login               *string
 	display_name               *string
 	noreply_email              *string
+	issuer_api_base            *string
 	access_token_enc           *string
 	refresh_token_enc          *string
 	access_token_expires_at    *time.Time
@@ -170819,6 +170820,42 @@ func (m *UserGitHubOAuthMutation) ResetNoreplyEmail() {
 	delete(m.clearedFields, usergithuboauth.FieldNoreplyEmail)
 }
 
+// SetIssuerAPIBase sets the "issuer_api_base" field.
+func (m *UserGitHubOAuthMutation) SetIssuerAPIBase(s string) {
+	m.issuer_api_base = &s
+}
+
+// IssuerAPIBase returns the value of the "issuer_api_base" field in the mutation.
+func (m *UserGitHubOAuthMutation) IssuerAPIBase() (r string, exists bool) {
+	v := m.issuer_api_base
+	if v == nil {
+		return
+	}
+	return *v, true
+}
+
+// OldIssuerAPIBase returns the old "issuer_api_base" field's value of the UserGitHubOAuth entity.
+// If the UserGitHubOAuth object wasn't provided to the builder, the object is fetched from the database.
+// An error is returned if the mutation operation is not UpdateOne, or the database query fails.
+func (m *UserGitHubOAuthMutation) OldIssuerAPIBase(ctx context.Context) (v string, err error) {
+	if !m.op.Is(OpUpdateOne) {
+		return v, errors.New("OldIssuerAPIBase is only allowed on UpdateOne operations")
+	}
+	if m.id == nil || m.oldValue == nil {
+		return v, errors.New("OldIssuerAPIBase requires an ID field in the mutation")
+	}
+	oldValue, err := m.oldValue(ctx)
+	if err != nil {
+		return v, fmt.Errorf("querying old value for OldIssuerAPIBase: %w", err)
+	}
+	return oldValue.IssuerAPIBase, nil
+}
+
+// ResetIssuerAPIBase resets all changes to the "issuer_api_base" field.
+func (m *UserGitHubOAuthMutation) ResetIssuerAPIBase() {
+	m.issuer_api_base = nil
+}
+
 // SetAccessTokenEnc sets the "access_token_enc" field.
 func (m *UserGitHubOAuthMutation) SetAccessTokenEnc(s string) {
 	m.access_token_enc = &s
@@ -171331,7 +171368,7 @@ func (m *UserGitHubOAuthMutation) Type() string {
 // order to get all numeric fields that were incremented/decremented, call
 // AddedFields().
 func (m *UserGitHubOAuthMutation) Fields() []string {
-	fields := make([]string, 0, 18)
+	fields := make([]string, 0, 19)
 	if m.user != nil {
 		fields = append(fields, usergithuboauth.FieldUserID)
 	}
@@ -171355,6 +171392,9 @@ func (m *UserGitHubOAuthMutation) Fields() []string {
 	}
 	if m.noreply_email != nil {
 		fields = append(fields, usergithuboauth.FieldNoreplyEmail)
+	}
+	if m.issuer_api_base != nil {
+		fields = append(fields, usergithuboauth.FieldIssuerAPIBase)
 	}
 	if m.access_token_enc != nil {
 		fields = append(fields, usergithuboauth.FieldAccessTokenEnc)
@@ -171410,6 +171450,8 @@ func (m *UserGitHubOAuthMutation) Field(name string) (ent.Value, bool) {
 		return m.DisplayName()
 	case usergithuboauth.FieldNoreplyEmail:
 		return m.NoreplyEmail()
+	case usergithuboauth.FieldIssuerAPIBase:
+		return m.IssuerAPIBase()
 	case usergithuboauth.FieldAccessTokenEnc:
 		return m.AccessTokenEnc()
 	case usergithuboauth.FieldRefreshTokenEnc:
@@ -171455,6 +171497,8 @@ func (m *UserGitHubOAuthMutation) OldField(ctx context.Context, name string) (en
 		return m.OldDisplayName(ctx)
 	case usergithuboauth.FieldNoreplyEmail:
 		return m.OldNoreplyEmail(ctx)
+	case usergithuboauth.FieldIssuerAPIBase:
+		return m.OldIssuerAPIBase(ctx)
 	case usergithuboauth.FieldAccessTokenEnc:
 		return m.OldAccessTokenEnc(ctx)
 	case usergithuboauth.FieldRefreshTokenEnc:
@@ -171539,6 +171583,13 @@ func (m *UserGitHubOAuthMutation) SetField(name string, value ent.Value) error {
 			return fmt.Errorf("unexpected type %T for field %s", value, name)
 		}
 		m.SetNoreplyEmail(v)
+		return nil
+	case usergithuboauth.FieldIssuerAPIBase:
+		v, ok := value.(string)
+		if !ok {
+			return fmt.Errorf("unexpected type %T for field %s", value, name)
+		}
+		m.SetIssuerAPIBase(v)
 		return nil
 	case usergithuboauth.FieldAccessTokenEnc:
 		v, ok := value.(string)
@@ -171784,6 +171835,9 @@ func (m *UserGitHubOAuthMutation) ResetField(name string) error {
 		return nil
 	case usergithuboauth.FieldNoreplyEmail:
 		m.ResetNoreplyEmail()
+		return nil
+	case usergithuboauth.FieldIssuerAPIBase:
+		m.ResetIssuerAPIBase()
 		return nil
 	case usergithuboauth.FieldAccessTokenEnc:
 		m.ResetAccessTokenEnc()

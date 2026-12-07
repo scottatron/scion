@@ -170,6 +170,20 @@ func (_u *UserGitHubOAuthUpdate) ClearNoreplyEmail() *UserGitHubOAuthUpdate {
 	return _u
 }
 
+// SetIssuerAPIBase sets the "issuer_api_base" field.
+func (_u *UserGitHubOAuthUpdate) SetIssuerAPIBase(v string) *UserGitHubOAuthUpdate {
+	_u.mutation.SetIssuerAPIBase(v)
+	return _u
+}
+
+// SetNillableIssuerAPIBase sets the "issuer_api_base" field if the given value is not nil.
+func (_u *UserGitHubOAuthUpdate) SetNillableIssuerAPIBase(v *string) *UserGitHubOAuthUpdate {
+	if v != nil {
+		_u.SetIssuerAPIBase(*v)
+	}
+	return _u
+}
+
 // SetAccessTokenEnc sets the "access_token_enc" field.
 func (_u *UserGitHubOAuthUpdate) SetAccessTokenEnc(v string) *UserGitHubOAuthUpdate {
 	_u.mutation.SetAccessTokenEnc(v)
@@ -438,6 +452,9 @@ func (_u *UserGitHubOAuthUpdate) sqlSave(ctx context.Context) (_node int, err er
 	if _u.mutation.NoreplyEmailCleared() {
 		_spec.ClearField(usergithuboauth.FieldNoreplyEmail, field.TypeString)
 	}
+	if value, ok := _u.mutation.IssuerAPIBase(); ok {
+		_spec.SetField(usergithuboauth.FieldIssuerAPIBase, field.TypeString, value)
+	}
 	if value, ok := _u.mutation.AccessTokenEnc(); ok {
 		_spec.SetField(usergithuboauth.FieldAccessTokenEnc, field.TypeString, value)
 	}
@@ -645,6 +662,20 @@ func (_u *UserGitHubOAuthUpdateOne) SetNillableNoreplyEmail(v *string) *UserGitH
 // ClearNoreplyEmail clears the value of the "noreply_email" field.
 func (_u *UserGitHubOAuthUpdateOne) ClearNoreplyEmail() *UserGitHubOAuthUpdateOne {
 	_u.mutation.ClearNoreplyEmail()
+	return _u
+}
+
+// SetIssuerAPIBase sets the "issuer_api_base" field.
+func (_u *UserGitHubOAuthUpdateOne) SetIssuerAPIBase(v string) *UserGitHubOAuthUpdateOne {
+	_u.mutation.SetIssuerAPIBase(v)
+	return _u
+}
+
+// SetNillableIssuerAPIBase sets the "issuer_api_base" field if the given value is not nil.
+func (_u *UserGitHubOAuthUpdateOne) SetNillableIssuerAPIBase(v *string) *UserGitHubOAuthUpdateOne {
+	if v != nil {
+		_u.SetIssuerAPIBase(*v)
+	}
 	return _u
 }
 
@@ -945,6 +976,9 @@ func (_u *UserGitHubOAuthUpdateOne) sqlSave(ctx context.Context) (_node *UserGit
 	}
 	if _u.mutation.NoreplyEmailCleared() {
 		_spec.ClearField(usergithuboauth.FieldNoreplyEmail, field.TypeString)
+	}
+	if value, ok := _u.mutation.IssuerAPIBase(); ok {
+		_spec.SetField(usergithuboauth.FieldIssuerAPIBase, field.TypeString, value)
 	}
 	if value, ok := _u.mutation.AccessTokenEnc(); ok {
 		_spec.SetField(usergithuboauth.FieldAccessTokenEnc, field.TypeString, value)
