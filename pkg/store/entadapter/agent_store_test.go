@@ -652,6 +652,30 @@ func TestAgentStore_MarkStalledAgents_NoHookSinceStartHint(t *testing.T) {
 	assert.Equal(t, "Processing", gotThinking.Message)
 }
 
+// TestAgentStore_MarkStalledAgents_GitHubAuthRequiredExcluded pins that an
+// agent waiting for a GitHub reconnect stays running instead of stalling.
+func TestAgentStore_MarkStalledAgents_GitHubAuthRequiredExcluded(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+
+	now := time.Now()
+	waiting := makeAgent(projectID, "github-auth-required")
+	waiting.Phase = "running"
+	waiting.Activity = string(state.ActivityGitHubAuthRequired)
+	waiting.LastActivityEvent = now.Add(-30 * time.Minute)
+	waiting.LastSeen = now
+	require.NoError(t, s.CreateAgent(ctx, waiting))
+
+	cutoff := now.Add(-15 * time.Minute)
+	updated, err := s.MarkStalledAgents(ctx, store.StallCutoffs{Activity: cutoff, Thinking: cutoff}, now.Add(-2*time.Minute))
+	require.NoError(t, err)
+	assert.Empty(t, updated)
+	got, err := s.GetAgent(ctx, waiting.ID)
+	require.NoError(t, err)
+	assert.Equal(t, "running", got.Phase)
+	assert.Equal(t, string(state.ActivityGitHubAuthRequired), got.Activity)
+}
+
 // TestAgentStore_MarkStalledAgents_HarnessErrorExcluded pins that a
 // harness_error agent is never marked stalled (its reported reason must not
 // be replaced), but is still swept to offline when its heartbeats stop.

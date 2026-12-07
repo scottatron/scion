@@ -4109,7 +4109,9 @@ func (s *AgentStore) setAgentNativeCloudRunOnce(ctx context.Context, uid uuid.UU
 // harness_error is excluded too: the harness already reported why it is not
 // making progress, and that reason must not be replaced by a stall. It is
 // not in staleOfflineExcluded: when heartbeats stop, offline is the truth.
-var stalledExcluded = []string{"completed", "limits_exceeded", "blocked", "idle", "stalled", "offline", "waiting_for_input", string(state.ActivityHarnessError)}
+// github_auth_required is a deliberate wait for a GitHub reconnect; a stall
+// would hide it and could auto-suspend the agent before it sees the reconnect.
+var stalledExcluded = []string{"completed", "limits_exceeded", "blocked", "idle", "stalled", "offline", "waiting_for_input", string(state.ActivityHarnessError), string(state.ActivityGitHubAuthRequired)}
 
 // MarkStalledAgents marks running agents whose last activity event predates
 // the applicable cutoff (cutoffs.Thinking for activity "thinking",
