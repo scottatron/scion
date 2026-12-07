@@ -392,7 +392,7 @@ func TestUserModeDispatch_FatalInjectorErrorIsRequestNotSent(t *testing.T) {
 	require.ErrorAs(t, err, &ae)
 	assert.ErrorIs(t, err, errStartRequestNotSent)
 
-	_, err = d.buildCreateRequestFor(context.Background(), a, "create", secretResolutionPolicy{})
+	_, err = d.buildCreateRequestFor(context.Background(), a, "create", failOnSecretResolutionError)
 	require.ErrorAs(t, err, &ae)
 	assert.ErrorIs(t, err, errStartRequestNotSent)
 }
