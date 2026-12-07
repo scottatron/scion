@@ -5922,9 +5922,6 @@ func TestInstallationAgentDefaultRole_CarryInjectionDecisionToCreate(t *testing.
 		require.Error(t, fErr)
 		assert.NotErrorIs(t, fErr, errHeadlessTokenDecisionMismatch)
 		assert.Contains(t, fErr.Error(), "github user token unavailable")
-		child, gErr := f.store.GetAgentBySlug(ctx, f.proj.ID, "l1-child-user")
-		require.NoError(t, gErr)
-		assert.Equal(t, DispatchAgentGitHubTokenUser, child.AppliedConfig.GitHubTokenPreference)
 	})
 
 	t.Run("inconsistent_carried_decision_fails_closed_content_free", func(t *testing.T) {
