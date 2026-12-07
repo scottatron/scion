@@ -451,7 +451,7 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 		return nil, fmt.Errorf("dispatch_agent payload: agentName is required")
 	}
 	switch hc.GitHubToken {
-	case "", DispatchAgentGitHubTokenInstallation, DispatchAgentGitHubTokenUserPreferred:
+	case "", DispatchAgentGitHubTokenInstallation, DispatchAgentGitHubTokenUserPreferred, DispatchAgentGitHubTokenUser:
 	default:
 		return nil, fmt.Errorf("%w: %q", errHeadlessInvalidGitHubToken, hc.GitHubToken)
 	}

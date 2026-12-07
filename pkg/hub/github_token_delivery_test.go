@@ -1311,7 +1311,7 @@ func githubTokenTestCalledFrom(fn string) bool {
 }
 
 func (s *githubTokenInheritFaultStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if s.fault.Active() && !s.disarmed.Load() && githubTokenTestCalledFrom("agentHasInstallationGitHubTokenPreference") {
+	if s.fault.Active() && !s.disarmed.Load() && (githubTokenTestCalledFrom("agentHasInstallationGitHubTokenPreference") || githubTokenTestCalledFrom("agentGitHubDoors")) {
 		return nil, errors.New("injected transient parent lookup fault")
 	}
 	return s.Store.GetAgent(ctx, id)
