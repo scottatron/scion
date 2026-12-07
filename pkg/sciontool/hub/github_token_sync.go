@@ -204,7 +204,13 @@ func SyncGitIdentity(path string, id *GitHubGitIdentity, uid, gid int) error {
 	if out == string(existing) {
 		return nil
 	}
-	return WriteFileNoFollowChown(path, []byte(out), 0644, uid, gid)
+	// Never broaden an existing config's mode: it may hold credentials
+	// (e.g. http.extraheader) that were protected with 0600.
+	mode := os.FileMode(0644)
+	if fi, statErr := os.Lstat(path); statErr == nil {
+		mode = fi.Mode().Perm()
+	}
+	return WriteFileNoFollowChown(path, []byte(out), mode, uid, gid)
 }
 
 func gitConfigValue(s string) string {
