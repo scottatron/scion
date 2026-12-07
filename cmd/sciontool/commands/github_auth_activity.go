@@ -29,14 +29,13 @@ import (
 func gitHubAuthActivityReporter(hubClient *hub.Client, statusHandler *handlers.StatusHandler) hub.ActivityReporter {
 	return func(ctx context.Context, activity state.Activity, message string) {
 		if activity == "" {
-			replaced, err := statusHandler.ReplaceActivityIf(state.ActivityGitHubAuthRequired, state.ActivityIdle)
+			replaced, err := statusHandler.ReplaceActivityAndMessageIf(state.ActivityGitHubAuthRequired, state.ActivityIdle, "")
 			if err != nil {
 				log.Error("Failed to clear github_auth_required activity: %v", err)
 			}
 			if !replaced {
 				return
 			}
-			_ = statusHandler.SetMessage("")
 			if err := hubClient.ReportState(ctx, state.PhaseRunning, state.ActivityIdle, ""); err != nil {
 				log.Error("Failed to report GitHub reconnect: %v", err)
 			}
