@@ -26,7 +26,7 @@ const (
 
 	// GitHubAuthRequiredMessage is the status message shown while the agent's
 	// GitHub access is cut off.
-	GitHubAuthRequiredMessage = "Connect GitHub to continue"
+	GitHubAuthRequiredMessage = state.GitHubAuthRequiredMessage
 
 	// userTokenRefreshLead is how long before expiry an 8h user token is
 	// refreshed; jitter is added on top of it so agents do not refresh in step.
@@ -107,26 +107,46 @@ func (s *GitHubTokenSyncer) stale() bool {
 	return s.observed > s.local && s.observed > s.cutoffGen
 }
 
-func (s *GitHubTokenSyncer) markCutoff() {
+// requestGeneration is the observed generation at the moment a refresh is
+// issued: the generation that request answers for.
+func (s *GitHubTokenSyncer) requestGeneration() int64 {
 	s.mu.Lock()
-	s.cutoffGen = s.observed
+	defer s.mu.Unlock()
+	return s.observed
+}
+
+// markCutoff records that a cutoff was applied for the request issued at
+// reqGen. It is keyed to that generation, not the current observed one, so a
+// newer generation seen while the request was in flight still triggers a
+// refresh.
+func (s *GitHubTokenSyncer) markCutoff(reqGen int64) {
+	s.mu.Lock()
+	if reqGen > s.cutoffGen {
+		s.cutoffGen = reqGen
+	}
 	s.mu.Unlock()
 }
 
-// accept applies gen if it is not lower than the local generation, reporting
-// whether it advanced and whether the reply should be used at all.
-func (s *GitHubTokenSyncer) accept(gen int64) (use, advanced bool) {
+// check reports whether a reply at gen may be used (not lower than the local
+// generation) and whether it advances the local generation. It commits
+// nothing: call commit once the token has actually been delivered.
+func (s *GitHubTokenSyncer) check(gen int64) (use, advanced bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if gen < s.local {
 		return false, false
 	}
-	advanced = gen > s.local
+	return true, gen > s.local
+}
+
+// commit records gen as the delivered generation.
+func (s *GitHubTokenSyncer) commit(gen int64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.local = gen
 	if gen > s.observed {
 		s.observed = gen
 	}
-	return true, advanced
 }
 
 // NextGitHubRefreshAt returns when a token expiring at expiry should next be
@@ -312,6 +332,7 @@ func (c *Client) runGitHubTokenRefresh(ctx context.Context, config *GitHubTokenR
 			disarm()
 		}
 
+		reqGen := s.requestGeneration()
 		refreshCtx, cancel := context.WithTimeout(ctx, timeout)
 		res, err := c.RefreshGitHubTokenFull(refreshCtx)
 		cancel()
@@ -319,14 +340,22 @@ func (c *Client) runGitHubTokenRefresh(ctx context.Context, config *GitHubTokenR
 		if err != nil {
 			var re *GitHubRefreshError
 			if errors.As(err, &re) && re.IsCutoff() {
-				fails = 0
-				s.markCutoff()
+				s.markCutoff(reqGen)
 				if !disconnected {
+					if !config.cutoff(ctx) {
+						// The pane could not be stopped: retry the cutoff.
+						fails++
+						arm(time.Now().Add(githubRefreshBackoff(fails, 0)))
+						continue
+					}
 					disconnected = true
-					config.cutoff(ctx)
 				}
+				fails = 0
 				// Nothing to retry until a heartbeat shows a newer generation.
 				disarm()
+				if s.stale() {
+					arm(time.Now())
+				}
 				continue
 			}
 			if config.OnError != nil {
@@ -341,15 +370,22 @@ func (c *Client) runGitHubTokenRefresh(ctx context.Context, config *GitHubTokenR
 			continue
 		}
 
-		use, advanced := s.accept(res.Generation)
+		use, advanced := s.check(res.Generation)
 		if !use {
 			// A refresh that raced a newer generation: keep what we have.
 			fails++
 			arm(time.Now().Add(githubRefreshBackoff(fails, 0)))
 			continue
 		}
+		if err := config.apply(ctx, res, advanced || disconnected); err != nil {
+			// Nothing was delivered: keep the old generation and activity.
+			config.onError(err)
+			fails++
+			arm(time.Now().Add(githubRefreshBackoff(fails, 0)))
+			continue
+		}
+		s.commit(res.Generation)
 		fails = 0
-		config.apply(ctx, res, advanced || disconnected)
 		wasDisconnected := disconnected
 		disconnected = false
 		if wasDisconnected && config.ReportActivity != nil {
@@ -369,12 +405,15 @@ func (c *Client) runGitHubTokenRefresh(ctx context.Context, config *GitHubTokenR
 
 // apply delivers a fresh token: files, in-process env, git identity and, when
 // rotate is set, the harness rotation hook.
-func (config *GitHubTokenRefreshConfig) apply(ctx context.Context, res *GitHubTokenRefreshResult, rotate bool) {
+// A failure to write the token or expiry file is returned and nothing else
+// is applied.
+func (config *GitHubTokenRefreshConfig) apply(ctx context.Context, res *GitHubTokenRefreshResult, rotate bool) error {
 	if config.TokenPath != "" {
 		if err := WriteGitHubTokenFile(config.TokenPath, res.Token, config.ChownUID, config.ChownGID); err != nil {
-			config.onError(fmt.Errorf("failed to write GitHub token file: %w", err))
-		} else if err := WriteGitHubTokenExpiry(config.TokenPath, res.ExpiresAt, config.ChownUID, config.ChownGID); err != nil {
-			config.onError(fmt.Errorf("failed to write GitHub token expiry file: %w", err))
+			return fmt.Errorf("failed to write GitHub token file: %w", err)
+		}
+		if err := WriteGitHubTokenExpiry(config.TokenPath, res.ExpiresAt, config.ChownUID, config.ChownGID); err != nil {
+			return fmt.Errorf("failed to write GitHub token expiry file: %w", err)
 		}
 	}
 	_ = os.Setenv("GITHUB_TOKEN", res.Token)
@@ -395,11 +434,14 @@ func (config *GitHubTokenRefreshConfig) apply(ctx context.Context, res *GitHubTo
 			config.onError(fmt.Errorf("harness rotation failed: %w", err))
 		}
 	}
+	return nil
 }
 
 // cutoff removes the delivered token, stops the harness pane and reports
-// github_auth_required.
-func (config *GitHubTokenRefreshConfig) cutoff(ctx context.Context) {
+// github_auth_required. It returns false when the pane could not be stopped,
+// so the caller retries.
+func (config *GitHubTokenRefreshConfig) cutoff(ctx context.Context) bool {
+	ok := true
 	if config.TokenPath != "" {
 		_ = os.Remove(config.TokenPath)
 		_ = os.Remove(GitHubTokenExpiryPath(config.TokenPath))
@@ -408,6 +450,7 @@ func (config *GitHubTokenRefreshConfig) cutoff(ctx context.Context) {
 	if config.PaneStopper != nil {
 		if err := config.PaneStopper.StopHarnessPane(ctx); err != nil {
 			config.onError(fmt.Errorf("failed to stop harness pane: %w", err))
+			ok = false
 		}
 	}
 	if config.ReportActivity != nil {
@@ -416,6 +459,7 @@ func (config *GitHubTokenRefreshConfig) cutoff(ctx context.Context) {
 	if config.OnCutoff != nil {
 		config.OnCutoff()
 	}
+	return ok
 }
 
 func (config *GitHubTokenRefreshConfig) onError(err error) {

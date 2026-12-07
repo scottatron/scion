@@ -1119,6 +1119,11 @@ func (s AgentState) DisplayStatus() string {
 // detector when an agent stalls without having reported any harness hook
 // event since start (ptone/scion#4556).
 // Keep in sync with STALLED_NO_HOOK_ACTIVITY_HINT in web/src/shared/agent-state-display.ts.
+// GitHubAuthRequiredMessage is the status message sciontool reports with
+// ActivityGitHubAuthRequired. The store clears it when the agent reports any
+// other activity.
+const GitHubAuthRequiredMessage = "Connect GitHub to continue"
+
 const StalledNoHookActivityHint = "no harness activity since start; check harness credentials/task"
 
 // IsPreHookStartupMessage reports whether msg is one of the startup status

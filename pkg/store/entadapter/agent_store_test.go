@@ -2633,3 +2633,25 @@ func TestAgentStore_ListAgents_ActivityFilter(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(withActivityJSON), `"Activity":"waiting_for_input"`)
 }
+
+func TestUpdateAgentStatus_ClearsGitHubAuthRequiredMessage(t *testing.T) {
+	ctx := context.Background()
+	s, projectID := newTestAgentStore(t)
+	a := makeAgent(projectID, "gh-auth-clear")
+	require.NoError(t, s.CreateAgent(ctx, a))
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{
+		Phase: "running", Activity: string(state.ActivityGitHubAuthRequired), Message: state.GitHubAuthRequiredMessage,
+	}))
+
+	// Re-reporting the same activity keeps the message.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Activity: string(state.ActivityGitHubAuthRequired)}))
+	got, err := s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Equal(t, state.GitHubAuthRequiredMessage, got.Message)
+
+	// Leaving the activity with an empty message clears it.
+	require.NoError(t, s.UpdateAgentStatus(ctx, a.ID, store.AgentStatusUpdate{Phase: "running", Activity: string(state.ActivityIdle)}))
+	got, err = s.GetAgent(ctx, a.ID)
+	require.NoError(t, err)
+	assert.Empty(t, got.Message)
+}
