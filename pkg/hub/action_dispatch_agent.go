@@ -1523,6 +1523,13 @@ func (a *dispatchAgentAction) Authorize(
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: %s: %w", errAgentCreatorUnreadable, auth.PrincipalID, err)
 	}
+	parentUsesUser := false
+	if !parentUsesInst {
+		parentUsesUser, err = s.parentAgentUsesUserGitHubToken(ctx, auth)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%w: %s: %w", errAgentCreatorUnreadable, auth.PrincipalID, err)
+		}
+	}
 	// ptone/scion#10412 L3: classify by the effective token at fire time.
 	// When parentUsesInst injects the installation token, apply the installation
 	// default ladder (baseline) instead of the general ladder.
@@ -1534,6 +1541,12 @@ func (a *dispatchAgentAction) Authorize(
 		if injected {
 			tokenSource = tokenSourceParentInjection
 		}
+	}
+	// A user-mode parent's children inherit "user" regardless of the payload,
+	// so the general role ladder applies and no installation token is injected.
+	if parentUsesUser {
+		effectiveGitHubToken = DispatchAgentGitHubTokenUser
+		tokenSource = tokenSourceParentPreference
 	}
 	roleLadder := roleLadderGeneral
 	if effectiveGitHubToken == DispatchAgentGitHubTokenInstallation {
@@ -1583,6 +1596,7 @@ func (a *dispatchAgentAction) Authorize(
 	resolvedRole.roleLadder = roleLadder
 	resolvedRole.tokenSource = tokenSource
 	resolvedRole.parentUsesInst = parentUsesInst
+	resolvedRole.parentUsesUser = parentUsesUser
 	resolvedRole.parentInstDecided = true
 	if req.Authority.DefinitionKind == hubfire.DefinitionKindTrigger &&
 		payload.AgentRole == "" &&
@@ -2065,6 +2079,8 @@ func (a *dispatchAgentAction) fireTriggerDispatchAgent(
 	}
 	if parentUsesInst {
 		effectiveGitHubToken = DispatchAgentGitHubTokenInstallation
+	} else if da.resolvedRole.parentUsesUser {
+		effectiveGitHubToken = DispatchAgentGitHubTokenUser
 	}
 	githubAccessUnavailable := effectiveGitHubToken == DispatchAgentGitHubTokenInstallation &&
 		!a.srv.hasGitHubMintProjectForHeadless(ctx, da.project, da.auth, mergedLabels)

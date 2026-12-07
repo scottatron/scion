@@ -176,6 +176,7 @@ type headlessResolvedRole struct {
 	tokenSource       string
 	parentUsesInst    bool
 	parentInstDecided bool
+	parentUsesUser    bool
 }
 
 const (
@@ -641,7 +642,8 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 	if hc.resolvedRole.parentInstDecided {
 		parentUsesInst = hc.resolvedRole.parentUsesInst
 		if hc.Authority.PrincipalKind == store.DelegationPrincipalAgent && hc.Authority.agent != nil {
-			if usesInstallationGitHubToken(hc.Authority.agent) != parentUsesInst {
+			if usesInstallationGitHubToken(hc.Authority.agent) != parentUsesInst ||
+				usesUserOAuthGitHubToken(hc.Authority.agent) != hc.resolvedRole.parentUsesUser {
 				return nil, errHeadlessTokenDecisionMismatch
 			}
 		}
@@ -655,9 +657,13 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 	if parentUsesInst {
 		effectiveGitHubToken = DispatchAgentGitHubTokenInstallation
 	} else {
-		parentUsesUser, uerr := s.parentAgentUsesUserGitHubToken(ctx, hc.Authority)
-		if uerr != nil {
-			return nil, fmt.Errorf("%w: %s: %w", errAgentCreatorUnreadable, hc.Authority.PrincipalID, uerr)
+		parentUsesUser := hc.resolvedRole.parentUsesUser
+		if !hc.resolvedRole.parentInstDecided {
+			var uerr error
+			parentUsesUser, uerr = s.parentAgentUsesUserGitHubToken(ctx, hc.Authority)
+			if uerr != nil {
+				return nil, fmt.Errorf("%w: %s: %w", errAgentCreatorUnreadable, hc.Authority.PrincipalID, uerr)
+			}
 		}
 		if parentUsesUser {
 			effectiveGitHubToken = DispatchAgentGitHubTokenUser
