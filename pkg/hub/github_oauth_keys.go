@@ -28,10 +28,6 @@ import (
 // delivered to such agents.
 const DispatchAgentGitHubTokenUser = "user"
 
-// githubOAuthReservedKeyPrefix is a reserved namespace that no user, project
-// or agent secret/env may occupy (like webhook_endpoint.).
-const githubOAuthReservedKeyPrefix = "github_oauth."
-
 // isBlockedGitHubUserOAuthKey reports whether key must never be delivered
 // from user/project/config storage, nor read back by an agent, when the
 // agent's GitHubTokenPreference is "user". It is a superset of

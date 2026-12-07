@@ -26,6 +26,9 @@ func TestHarnessPaneStopper(t *testing.T) {
 	s := &harnessPaneStopper{uid: 1000, gid: 1000}
 	run := func(out string, err error) {
 		s.tmux = func(_ context.Context, _, _ int, args ...string) ([]byte, error) {
+			if args[0] == "respawn-pane" && args[3] == shellPaneTarget {
+				return nil, nil
+			}
 			got = args
 			return []byte(out), err
 		}
@@ -71,8 +74,22 @@ func TestHarnessPaneStopper_ClearsTokenEnvFirst(t *testing.T) {
 			t.Errorf("missing %q in %s", want, all)
 		}
 	}
-	if calls[len(calls)-1][0] != "respawn-pane" {
-		t.Fatalf("respawn must come after the env clear: %v", calls)
+	last2 := calls[len(calls)-2:]
+	if last2[0][0] != "respawn-pane" || last2[0][3] != harnessPaneTarget || last2[1][0] != "respawn-pane" || last2[1][3] != shellPaneTarget {
+		t.Fatalf("harness then shell must be respawned after the env clear: %v", calls)
+	}
+
+	// A failed shell respawn fails the cutoff; a missing shell window does not.
+	for out, wantErr := range map[string]bool{"permission denied": true, "can't find window: shell": false} {
+		s.tmux = func(_ context.Context, _, _ int, args ...string) ([]byte, error) {
+			if args[0] == "respawn-pane" && args[3] == shellPaneTarget {
+				return []byte(out), errors.New("exit 1")
+			}
+			return nil, nil
+		}
+		if err := s.StopHarnessPane(context.Background()); (err != nil) != wantErr {
+			t.Fatalf("shell output %q: err=%v", out, err)
+		}
 	}
 
 	// A failed clear fails the cutoff and skips the respawn.
