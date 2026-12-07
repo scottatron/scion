@@ -246,6 +246,14 @@ func (s *Server) githubUserDefaultEligible(ctx context.Context, origin string, p
 	return s.githubOAuthConnectedStatus(ctx, origin) == nil
 }
 
+// roleCanRefreshGitHubUserToken reports whether role carries
+// ScopeAgentTokenRefresh, the precondition deliverUserGitHubToken enforces.
+// The automatic "user" default applies only to such roles so omitted
+// githubToken never turns a valid create into a dispatch failure.
+func roleCanRefreshGitHubUserToken(role AgentRole) bool {
+	return slices.Contains(ScopesForRole(role), ScopeAgentTokenRefresh)
+}
+
 // parentAgentUsesUserGitHubToken reports whether the creating principal is an
 // agent carrying GitHubTokenPreference == "user".
 func (s *Server) parentAgentUsesUserGitHubToken(ctx context.Context, auth FireAuthority) (bool, error) {

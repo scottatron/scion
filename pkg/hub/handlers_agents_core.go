@@ -2881,7 +2881,7 @@ func (s *Server) createAgentInProject(
 			writeError(w, http.StatusForbidden, ErrCodeForbidden,
 				"githubToken \"user\" requires a parent agent using per-user GitHub tokens", nil)
 			return
-		case !callerIsAgent && pref == "" && s.githubUserDefaultEligible(ctx, resolveOriginUserID(agent), project):
+		case !callerIsAgent && pref == "" && roleCanRefreshGitHubUserToken(effectiveRole) && s.githubUserDefaultEligible(ctx, resolveOriginUserID(agent), project):
 			pref = DispatchAgentGitHubTokenUser
 		}
 		if pref == DispatchAgentGitHubTokenUser {
