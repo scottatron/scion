@@ -340,3 +340,56 @@ func TestGitHubSync_TokenWriteFailureKeepsGeneration(t *testing.T) {
 	assert.EqualValues(t, 1, syn.LocalGeneration(), "generation must not be committed")
 	assert.EqualValues(t, 0, atomic.LoadInt32(&reported))
 }
+
+func TestGitHubSync_CutoffRecordedWhenPaneStopFails(t *testing.T) {
+	t.Setenv(EnvGitHubTokenGeneration, "1")
+	f := newFakeGitHubHub(t, 1)
+	f.set(2, "disconnected")
+	c := NewClientWithConfig(f.srv.URL, "hub-token", "agent-1")
+	syn := NewGitHubTokenSyncer()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var mu sync.Mutex
+	var acts []state.Activity
+	fs := &failStopper{}
+	c.StartGitHubTokenRefresh(ctx, &GitHubTokenRefreshConfig{
+		WaitForKick: true, Syncer: syn, TokenPath: filepath.Join(t.TempDir(), "t"), PaneStopper: fs,
+		ReportActivity: func(_ context.Context, a state.Activity, _ string) {
+			mu.Lock()
+			acts = append(acts, a)
+			mu.Unlock()
+		},
+	})
+	syn.ObserveGeneration(2)
+	require.Eventually(t, func() bool { return atomic.LoadInt32(&fs.n) >= 1 }, 3*time.Second, 10*time.Millisecond)
+	// The user reconnects before the pane-stop retry.
+	f.set(3, "ok")
+	syn.ObserveGeneration(3)
+	require.Eventually(t, func() bool {
+		mu.Lock()
+		defer mu.Unlock()
+		return len(acts) >= 2 && acts[len(acts)-1] == ""
+	}, 5*time.Second, 10*time.Millisecond, "reconnect must clear the activity")
+}
+
+func TestGitHubConfigCutoff_RefusesSymlinkRemoval(t *testing.T) {
+	dir := t.TempDir()
+	secret := filepath.Join(dir, "secret")
+	require.NoError(t, os.WriteFile(secret, []byte("x"), 0o600))
+	real := filepath.Join(dir, "real")
+	require.NoError(t, os.Mkdir(real, 0o700))
+	// Parent directory is a symlink: removal must not follow it.
+	link := filepath.Join(dir, "link")
+	require.NoError(t, os.Symlink(real, link))
+	require.NoError(t, os.WriteFile(filepath.Join(real, "tok"), []byte("ghu_x"), 0o600))
+	var errs int32
+	cfg := &GitHubTokenRefreshConfig{TokenPath: filepath.Join(link, "tok"), OnError: func(error) { atomic.AddInt32(&errs, 1) }}
+	ok := cfg.cutoff(context.Background())
+	_, statErr := os.Stat(filepath.Join(real, "tok"))
+	if ok {
+		assert.NoError(t, statErr, "a clean cutoff must not have removed through a symlink")
+	} else {
+		assert.NotZero(t, atomic.LoadInt32(&errs))
+		assert.NoError(t, statErr, "token must not be removed through a symlinked parent")
+	}
+}

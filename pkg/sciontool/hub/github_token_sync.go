@@ -318,18 +318,37 @@ func (c *Client) runGitHubTokenRefresh(ctx context.Context, config *GitHubTokenR
 
 	fails := 0
 	disconnected := false
+	// pendingCutoff is set when the credential cutoff was recorded but the
+	// pane stop or file removal failed and must be retried.
+	pendingCutoff := false
 	for {
+		fromTimer := false
 		select {
 		case <-ctx.Done():
 			return
 		case <-timerC:
 			timerC = nil
+			fromTimer = true
 		case <-s.kick:
-			// During error backoff the armed timer decides when to retry.
-			if !s.stale() || fails > 0 {
+			// During error backoff the armed timer decides when to retry, except
+			// that a reconnect always preempts a pending cutoff retry.
+			if !s.stale() || (fails > 0 && !pendingCutoff) {
 				continue
 			}
 			disarm()
+		}
+
+		if fromTimer && pendingCutoff && !s.stale() {
+			// Retry only the failed part of the cutoff; the credential and
+			// activity cutoff are already recorded.
+			if config.cutoff(ctx) {
+				pendingCutoff = false
+				fails = 0
+			} else {
+				fails++
+				arm(time.Now().Add(githubRefreshBackoff(fails, 0)))
+			}
+			continue
 		}
 
 		reqGen := s.requestGeneration()
@@ -342,13 +361,19 @@ func (c *Client) runGitHubTokenRefresh(ctx context.Context, config *GitHubTokenR
 			if errors.As(err, &re) && re.IsCutoff() {
 				s.markCutoff(reqGen)
 				if !disconnected {
+					// Record the cutoff even if the pane stop fails, so a
+					// reconnect before the retry still clears the activity.
+					disconnected = true
 					if !config.cutoff(ctx) {
-						// The pane could not be stopped: retry the cutoff.
+						pendingCutoff = true
 						fails++
 						arm(time.Now().Add(githubRefreshBackoff(fails, 0)))
 						continue
 					}
-					disconnected = true
+				} else if pendingCutoff {
+					fails++
+					arm(time.Now().Add(githubRefreshBackoff(fails, 0)))
+					continue
 				}
 				fails = 0
 				// Nothing to retry until a heartbeat shows a newer generation.
@@ -388,6 +413,7 @@ func (c *Client) runGitHubTokenRefresh(ctx context.Context, config *GitHubTokenR
 		fails = 0
 		wasDisconnected := disconnected
 		disconnected = false
+		pendingCutoff = false
 		if wasDisconnected && config.ReportActivity != nil {
 			config.ReportActivity(ctx, "", "")
 		}
@@ -445,8 +471,13 @@ func (config *GitHubTokenRefreshConfig) apply(ctx context.Context, res *GitHubTo
 func (config *GitHubTokenRefreshConfig) cutoff(ctx context.Context) bool {
 	ok := true
 	if config.TokenPath != "" {
-		_ = os.Remove(config.TokenPath)
-		_ = os.Remove(GitHubTokenExpiryPath(config.TokenPath))
+		// Never follow a symlink as root; only a missing file is fine.
+		for _, path := range []string{config.TokenPath, GitHubTokenExpiryPath(config.TokenPath)} {
+			if _, err := removeFileNoFollow(path); err != nil {
+				config.onError(fmt.Errorf("failed to remove %s: %w", path, err))
+				ok = false
+			}
+		}
 	}
 	_ = os.Unsetenv("GITHUB_TOKEN")
 	if config.PaneStopper != nil {
