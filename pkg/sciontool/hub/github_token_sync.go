@@ -26,7 +26,7 @@ const (
 
 	// GitHubAuthRequiredMessage is the status message shown while the agent's
 	// GitHub access is cut off.
-	GitHubAuthRequiredMessage = "Connect GitHub to continue"
+	GitHubAuthRequiredMessage = state.GitHubAuthRequiredMessage
 
 	// userTokenRefreshLead is how long before expiry an 8h user token is
 	// refreshed; jitter is added on top of it so agents do not refresh in step.

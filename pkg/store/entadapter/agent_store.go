@@ -2926,6 +2926,9 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		upd.SetMessage(su.Message)
 	} else if su.ClearMessageIf != "" && current.Message == su.ClearMessageIf {
 		upd.SetMessage("")
+	} else if current.Message == state.GitHubAuthRequiredMessage &&
+		activityProvided && su.Activity != string(state.ActivityGitHubAuthRequired) {
+		upd.SetMessage("")
 	} else if current.Message == state.StalledNoHookActivityHint &&
 		((activityProvided && su.Activity != string(state.ActivityStalled)) ||
 			unstalled ||
