@@ -21,6 +21,8 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
@@ -219,17 +221,33 @@ func TestReincarnateSameRoleKeepsEdge(t *testing.T) {
 	assertEdgeKept(t, f.s, f.target.ID, f.edge, f.targetEdge(t))
 }
 
-// requesterGetAgentErrStore fails GetAgent for one agent ID.
+// requesterGetAgentErrStore fails GetAgent for one agent ID when the lookup
+// comes from the cycle check (requesterDescendsFrom), so the earlier
+// caller-preference lookup in authorizeAgentLifecycle still succeeds.
 type requesterGetAgentErrStore struct {
 	store.Store
 	failID string
 }
 
 func (s *requesterGetAgentErrStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if id == s.failID {
+	if id == s.failID && calledFromRequesterDescendsFrom() {
 		return nil, errors.New("injected requester agent lookup fault")
 	}
 	return s.Store.GetAgent(ctx, id)
+}
+
+func calledFromRequesterDescendsFrom() bool {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		f, more := frames.Next()
+		if strings.Contains(f.Function, "requesterDescendsFrom") {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
 }
 
 // A lookup fault in the cycle check answers 503 on a dry run and a real run,
@@ -238,18 +256,8 @@ func (s *requesterGetAgentErrStore) GetAgent(ctx context.Context, id string) (*s
 // requester's own authority checks, which read the same edges.
 func TestReincarnateCycleCheckLookupFault503(t *testing.T) {
 	f := newKeepEdgeFixture(t)
-	// Mark target as installation-only so authorizeAgentLifecycle's
-	// cross-agent preference check skips the caller lookup and the injected
-	// fault hits the cycle check specifically.
-	target := mustGetAgent(t, f.s, f.target.ID)
-	if target.AppliedConfig == nil {
-		target.AppliedConfig = &store.AgentAppliedConfig{}
-	}
-	target.AppliedConfig.GitHubTokenPreference = DispatchAgentGitHubTokenInstallation
-	require.NoError(t, f.s.UpdateAgent(context.Background(), target))
-
 	f.srv.store = &requesterGetAgentErrStore{Store: f.srv.store, failID: f.other.ID}
-	target = mustGetAgent(t, f.s, f.target.ID)
+	target := mustGetAgent(t, f.s, f.target.ID)
 	for _, dryRun := range []bool{true, false} {
 		rec := httptest.NewRecorder()
 		body := ReincarnateAgentRequest{Handoff: "h", DryRun: dryRun, Role: string(AgentRoleBaseline)}

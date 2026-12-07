@@ -531,7 +531,7 @@ func crossAgentCalledFrom(fn string) bool {
 }
 
 func (s *crossAgentCallerFaultStore) GetAgent(ctx context.Context, id string) (*store.Agent, error) {
-	if s.fault.Active() && !s.disarmed.Load() && crossAgentCalledFrom("agentHasInstallationGitHubTokenPreference") {
+	if s.fault.Active() && !s.disarmed.Load() && (crossAgentCalledFrom("agentHasInstallationGitHubTokenPreference") || crossAgentCalledFrom("agentGitHubDoors")) {
 		return nil, errors.New("injected caller preference lookup fault")
 	}
 	return s.Store.GetAgent(ctx, id)
