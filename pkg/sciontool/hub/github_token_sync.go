@@ -416,7 +416,9 @@ func (config *GitHubTokenRefreshConfig) apply(ctx context.Context, res *GitHubTo
 			return fmt.Errorf("failed to write GitHub token expiry file: %w", err)
 		}
 	}
-	_ = os.Setenv("GITHUB_TOKEN", res.Token)
+	if err := os.Setenv("GITHUB_TOKEN", res.Token); err != nil {
+		config.onError(fmt.Errorf("failed to set GITHUB_TOKEN: %w", err))
+	}
 
 	if res.GitIdentity != nil {
 		path := config.GitconfigPath
