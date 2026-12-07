@@ -75,8 +75,9 @@ type AgentPendingConfig struct {
 	// it, so a response path that forgets ResponseView fails closed.
 	// Persistence bypasses MarshalJSON (see MarshalPendingConfigForStorage).
 	envResponseVisible bool
-	// githubTokenInstallationOnly widens MarshalJSON's config.env redaction
-	// from GITHUB_TOKEN to api.IsBlockedInstallationGitHubEnvKey when set.
+	// githubTokenPolicy is the agent's GitHubTokenPreference; it widens
+	// MarshalJSON's config.env redaction beyond GITHUB_TOKEN (see
+	// isRedactedResponseEnvKey).
 	githubTokenPolicy string
 }
 
