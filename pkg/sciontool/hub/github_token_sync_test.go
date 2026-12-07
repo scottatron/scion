@@ -486,3 +486,16 @@ func TestGitHubConfigCutoff_ScrubsEnvFileBeforePaneStop(t *testing.T) {
 	assert.Equal(t, []string{"scrub"}, order)
 	assert.NotZero(t, atomic.LoadInt32(&errs))
 }
+
+func TestSyncGitIdentity_PreservesExistingMode(t *testing.T) {
+	path := filepath.Join(t.TempDir(), ".gitconfig")
+	require.NoError(t, os.WriteFile(path, []byte("[http]\n\textraheader = Authorization: secret\n"), 0o600))
+	require.NoError(t, os.Chmod(path, 0o600))
+	require.NoError(t, SyncGitIdentity(path, &GitHubGitIdentity{Name: "A", Email: "a@example.com"}, -1, -1))
+	fi, err := os.Stat(path)
+	require.NoError(t, err)
+	assert.Equal(t, os.FileMode(0o600), fi.Mode().Perm())
+	got, _ := os.ReadFile(path)
+	assert.Contains(t, string(got), "extraheader")
+	assert.Contains(t, string(got), "a@example.com")
+}
