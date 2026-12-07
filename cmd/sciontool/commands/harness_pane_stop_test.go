@@ -1,4 +1,16 @@
-//go:build unix
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
 
 package commands
 
@@ -9,29 +21,32 @@ import (
 )
 
 func TestHarnessPaneStopper(t *testing.T) {
-	var killed []int
-	s := &harnessPaneStopper{
-		panePID: func(context.Context, int, int) (int, error) { return 4242, nil },
-		kill:    func(_ context.Context, pid, _ int) error { killed = append(killed, pid); return nil },
-	}
-	if err := s.StopHarnessPane(context.Background()); err != nil || len(killed) != 1 || killed[0] != 4242 {
-		t.Fatalf("err=%v killed=%v", err, killed)
+	var got []string
+	s := &harnessPaneStopper{uid: 1000, gid: 1000}
+	run := func(out string, err error) {
+		s.tmux = func(_ context.Context, _, _ int, args ...string) ([]byte, error) {
+			got = args
+			return []byte(out), err
+		}
 	}
 
-	killed = nil
-	s.panePID = func(context.Context, int, int) (int, error) { return 0, errors.New("no pane") }
-	if err := s.StopHarnessPane(context.Background()); err != nil || len(killed) != 0 {
-		t.Fatalf("missing pane must be a no-op: err=%v killed=%v", err, killed)
+	run("", nil)
+	if err := s.StopHarnessPane(context.Background()); err != nil {
+		t.Fatal(err)
 	}
-}
+	if len(got) != 5 || got[0] != "respawn-pane" || got[1] != "-k" || got[3] != harnessPaneTarget {
+		t.Fatalf("must respawn (not kill) the pane: %v", got)
+	}
 
-func TestFilterOwned(t *testing.T) {
-	owned := func(pid, uid int) bool { return pid == 100 || pid == 101 }
-	got := filterOwned([]int{1, 100, 200, 101}, 1000, owned)
-	if len(got) != 2 || got[0] != 100 || got[1] != 101 {
-		t.Fatalf("got %v", got)
+	run("can't find window: agent", errors.New("exit 1"))
+	if err := s.StopHarnessPane(context.Background()); err != nil {
+		t.Fatalf("missing pane is not an error: %v", err)
 	}
-	if got := filterOwned([]int{200}, 0, owned); len(got) != 1 {
-		t.Fatalf("uid 0 keeps all: %v", got)
+
+	for _, out := range []string{"", "permission denied", "error: something else"} {
+		run(out, errors.New("failed"))
+		if err := s.StopHarnessPane(context.Background()); err == nil {
+			t.Fatalf("output %q: tmux failure must be returned so cutoff retries", out)
+		}
 	}
 }

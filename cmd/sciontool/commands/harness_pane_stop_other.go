@@ -22,12 +22,7 @@ import (
 	"fmt"
 )
 
-// harnessPanePID is unsupported off unix: there is no tmux agent pane.
-func harnessPanePID(context.Context, int, int) (int, error) {
-	return 0, fmt.Errorf("finding the harness pane: %w on this platform", errors.ErrUnsupported)
-}
-
-// killProcessTree is unsupported off unix.
-func killProcessTree(context.Context, int, int) error {
-	return fmt.Errorf("stopping the harness pane: %w on this platform", errors.ErrUnsupported)
+// runTmuxAsAgent is unsupported off unix: there is no tmux agent pane.
+func runTmuxAsAgent(context.Context, int, int, ...string) ([]byte, error) {
+	return nil, fmt.Errorf("running tmux: %w on this platform", errors.ErrUnsupported)
 }
