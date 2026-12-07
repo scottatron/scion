@@ -19,6 +19,7 @@ package hub
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -395,4 +396,37 @@ func TestUserModeDispatch_FatalInjectorErrorIsRequestNotSent(t *testing.T) {
 	_, err = d.buildCreateRequestFor(context.Background(), a, "create", failOnSecretResolutionError)
 	require.ErrorAs(t, err, &ae)
 	assert.ErrorIs(t, err, errStartRequestNotSent)
+}
+
+// A reauthorization refusal raised while the create is being dispatched rolls
+// the agent back (both the plain and env-gather create paths) and still
+// answers 409 github_auth_required.
+func TestUserModeCreate_DispatchReauthRefusalRollsBack(t *testing.T) {
+	for _, gatherEnv := range []bool{false, true} {
+		t.Run(fmt.Sprintf("gatherEnv=%v", gatherEnv), func(t *testing.T) {
+			refusal := fmt.Errorf("DispatchAgentCreate: %w (%w)",
+				&githubAuthRequiredError{Status: store.GitHubOAuthStatusReauthRequired}, errStartRequestNotSent)
+			srv, s, project := setupCreateAgentServer(t, &gatherCreateFailDispatcher{err: refusal})
+
+			rec := doRequest(t, srv, http.MethodPost, "/api/v1/agents", CreateAgentRequest{
+				Name: "um-reauth", ProjectID: project.ID, Task: "do something", GatherEnv: gatherEnv,
+			})
+			require.Equal(t, http.StatusConflict, rec.Code, rec.Body.String())
+			assert.Equal(t, "github_auth_required", oauthErrCode(t, rec))
+
+			res, err := s.ListAgents(context.Background(), store.AgentFilter{ProjectID: project.ID}, store.ListOptions{})
+			require.NoError(t, err)
+			assert.Empty(t, res.Items, "refused create must not leave an agent behind")
+		})
+	}
+}
+
+// gatherCreateFailDispatcher fails the create dispatch that both create paths use.
+type gatherCreateFailDispatcher struct {
+	createAgentDispatcher
+	err error
+}
+
+func (d *gatherCreateFailDispatcher) DispatchAgentCreateWithGather(context.Context, *store.Agent) (*CreateDispatchResult, error) {
+	return nil, d.err
 }
