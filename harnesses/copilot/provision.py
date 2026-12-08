@@ -813,9 +813,23 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
         ctx.info("auth selection failed; falling back to no-auth mode")
         resolved = scion_harness.ResolvedAuth(method="none")
 
+    hub_user_oauth = False
+    if resolved.method == "none" and not ctx.explicit_type:
+        token_path = (os.environ.get("SCION_GITHUB_TOKEN_PATH") or "/tmp/.github-token").strip()
+        try:
+            with open(token_path, "r", encoding="utf-8") as f:
+                hub_token = f.read().strip()
+        except OSError:
+            hub_token = ""
+        if not hub_token:
+            hub_token = os.environ.get("GITHUB_TOKEN", "").strip()
+        if hub_token.startswith("ghu_"):
+            resolved = scion_harness.ResolvedAuth(method="api-key", env_key="GITHUB_TOKEN")
+            hub_user_oauth = True
+
     env: dict[str, str] = {}
-    extra: dict[str, Any] | None = None
-    if resolved.method == "api-key" and resolved.env_key:
+    extra: dict[str, Any] | None = {"github_user_oauth": True} if hub_user_oauth else None
+    if resolved.method == "api-key" and resolved.env_key and not hub_user_oauth:
         secret = _read_token(ctx, resolved.env_key)
         if not secret:
             raise scion_harness.ProvisionError(
