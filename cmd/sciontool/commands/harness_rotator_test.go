@@ -1,0 +1,148 @@
+// Copyright 2026 Google LLC
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+package commands
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+func TestHarnessRotator(t *testing.T) {
+	t.Run("idle scrubs before respawn", func(t *testing.T) {
+		var calls [][]string
+		r := &harnessRotator{uid: 10, gid: 20, resumeCmd: "'agent' '--continue'", isIdle: func() bool { return true }}
+		r.tmux = func(_ context.Context, _, _ int, args ...string) ([]byte, error) {
+			calls = append(calls, append([]string(nil), args...))
+			return nil, nil
+		}
+		if err := r.RotateGitHubToken(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if len(calls) != len(githubTokenEnvVars)*2+1 {
+			t.Fatalf("got %d tmux calls: %v", len(calls), calls)
+		}
+		for i, c := range calls[:len(calls)-1] {
+			if c[0] != "set-environment" || c[len(c)-2] != "-u" || c[len(c)-1] != githubTokenEnvVars[i/2] {
+				t.Fatalf("call %d did not clear expected token: %v", i, c)
+			}
+		}
+		last := calls[len(calls)-1]
+		if !reflect.DeepEqual(last[:4], []string{"respawn-pane", "-k", "-t", harnessPaneTarget}) || last[4] != r.resumeCmd {
+			t.Fatalf("unexpected respawn: %v", last)
+		}
+	})
+
+	t.Run("waits until idle", func(t *testing.T) {
+		var busy atomic.Bool
+		busy.Store(true)
+		r := &harnessRotator{resumeCmd: "run --continue", isIdle: func() bool { return !busy.Load() }, pollInterval: time.Millisecond, maxWait: time.Second}
+		respawned := false
+		r.tmux = func(_ context.Context, _, _ int, args ...string) ([]byte, error) {
+			if args[0] == "respawn-pane" {
+				respawned = true
+			}
+			return nil, nil
+		}
+		time.AfterFunc(10*time.Millisecond, func() { busy.Store(false) })
+		if err := r.RotateGitHubToken(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if !respawned {
+			t.Fatal("expected respawn after becoming idle")
+		}
+	})
+
+	t.Run("cancel while waiting", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		r := &harnessRotator{resumeCmd: "run --continue", isIdle: func() bool { return false }, pollInterval: time.Hour, maxWait: time.Minute}
+		called := false
+		r.tmux = func(context.Context, int, int, ...string) ([]byte, error) { called = true; return nil, nil }
+		time.AfterFunc(10*time.Millisecond, cancel)
+		if err := r.RotateGitHubToken(ctx); !errors.Is(err, context.Canceled) {
+			t.Fatalf("got %v, want context.Canceled", err)
+		}
+		if called {
+			t.Fatal("tmux called after cancellation")
+		}
+	})
+
+	t.Run("missing pane/session is success", func(t *testing.T) {
+		for _, missing := range []string{"can't find session", "can't find pane"} {
+			r := &harnessRotator{resumeCmd: "run --continue", tmux: func(context.Context, int, int, ...string) ([]byte, error) {
+				return []byte(missing), errors.New("tmux failed")
+			}}
+			if err := r.RotateGitHubToken(context.Background()); err != nil {
+				t.Errorf("%q: %v", missing, err)
+			}
+		}
+	})
+
+	t.Run("real tmux error propagates", func(t *testing.T) {
+		want := errors.New("permission denied")
+		r := &harnessRotator{resumeCmd: "run --continue", tmux: func(context.Context, int, int, ...string) ([]byte, error) {
+			return []byte("permission denied"), want
+		}}
+		if err := r.RotateGitHubToken(context.Background()); !errors.Is(err, want) {
+			t.Fatalf("got %v, want wrapped %v", err, want)
+		}
+	})
+}
+
+func TestHarnessResumeCommandFromConfig(t *testing.T) {
+	home := t.TempDir()
+	configPath := filepath.Join(home, ".scion", "harness", "config.yaml")
+	if got := harnessResumeCommand(home); got != "" {
+		t.Fatalf("missing config: got %q, want empty", got)
+	}
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte("command:\n  base: [copilot, --allow-all]\n  resume_flag: --continue\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	want := "'copilot' '--allow-all' '--continue'"
+	if got := harnessResumeCommand(home); got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	if err := os.WriteFile(configPath, []byte("command:\n  base: [copilot]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := harnessResumeCommand(home); got != "" {
+		t.Fatalf("missing resume_flag: got %q, want empty", got)
+	}
+}
+
+func TestBuildHarnessResumeCommand(t *testing.T) {
+	got := buildHarnessResumeCommand([]string{"agent", "--input", "do this", "--verbose"}, "--continue", "--input")
+	want := "'agent' '--verbose' '--continue'"
+	if got != want {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+	got = buildHarnessResumeCommand([]string{"agent", "--continue"}, "--continue", "")
+	if strings.Count(got, "--continue") != 1 {
+		t.Fatalf("resume flag duplicated: %q", got)
+	}
+	got = buildHarnessResumeCommand([]string{"agent", "a'b"}, "", "")
+	if got != "'agent' 'a'\\''b'" {
+		t.Fatalf("argument was not shell quoted: %q", got)
+	}
+}

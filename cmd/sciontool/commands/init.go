@@ -1824,6 +1824,11 @@ func RunInit(args []string, opts InitRunOptions) int {
 		_, userTokenMode := os.LookupEnv(hub.EnvGitHubTokenGeneration)
 		if (hub.IsGitHubAppEnabled() || userTokenMode) && hubClient != nil && hubClient.IsConfigured() {
 			tokenPath := hub.GitHubTokenPath()
+			resumeCmd := harnessResumeCommand(agentHome)
+			rotator := newHarnessRotator(targetUID, targetGID, resumeCmd, func() bool {
+				activity := statusHandler.CurrentActivity()
+				return activity == state.ActivityIdle || activity == state.ActivityWaitingForInput || activity == state.ActivityGitHubAuthRequired
+			})
 
 			if id := userModeGitIdentity(); userTokenMode && id != nil {
 				if err := hub.SyncGitIdentity(filepath.Join(agentHome, ".gitconfig"), id, targetUID, targetGID); err != nil {
@@ -1892,6 +1897,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 							Syncer:         ghTokenSyncer,
 							GitconfigPath:  filepath.Join(agentHome, ".gitconfig"),
 							PaneStopper:    newHarnessPaneStopper(targetUID, targetGID),
+							Rotator:        rotator,
 							ReportActivity: gitHubAuthActivityReporter(hubClient, statusHandler),
 							OnCutoff: func() error {
 								if shellIsolation {
@@ -1924,6 +1930,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 					Syncer:         ghTokenSyncer,
 					GitconfigPath:  filepath.Join(agentHome, ".gitconfig"),
 					PaneStopper:    newHarnessPaneStopper(targetUID, targetGID),
+					Rotator:        rotator,
 					ReportActivity: gitHubAuthActivityReporter(hubClient, statusHandler),
 					OnCutoff: func() error {
 						if shellIsolation {
