@@ -1058,6 +1058,17 @@ func (h *StatusHandler) UpdatePhaseAndMessage(phase state.Phase, activity state.
 // notification wait owners alone; that is safe because the only caller
 // replaces initializing, which no notification write sets.
 func (h *StatusHandler) ReplaceActivityIf(from, to state.Activity) (bool, error) {
+	return h.replaceActivityIf(from, to, nil)
+}
+
+// ReplaceActivityAndMessageIf is ReplaceActivityIf that also sets the
+// message in the same locked update, so a concurrent hook's newer message
+// cannot be erased when the activity is not replaced.
+func (h *StatusHandler) ReplaceActivityAndMessageIf(from, to state.Activity, message string) (bool, error) {
+	return h.replaceActivityIf(from, to, &message)
+}
+
+func (h *StatusHandler) replaceActivityIf(from, to state.Activity, message *string) (bool, error) {
 	replaced := false
 	err := h.update(func(info map[string]interface{}) bool {
 		current, _ := info["activity"].(string)
@@ -1068,6 +1079,9 @@ func (h *StatusHandler) ReplaceActivityIf(from, to state.Activity) (bool, error)
 		delete(info, "toolName")
 		delete(info, "status")
 		delete(info, "sessionStatus")
+		if message != nil {
+			applyMessage(info, *message)
+		}
 		replaced = true
 		return true
 	})

@@ -178,7 +178,7 @@ func newGHOAuthEnv(t *testing.T) *ghOAuthEnv {
 	srv.cipher = ciphertest.Legacy()
 	srv.config.GitHubAppConfig = GitHubAppServerConfig{
 		AppID: 7, OAuthClientID: "Iv1.test", OAuthClientSecretPath: secretPath,
-		OAuthRedirectURL: "https://hub.test/api/v1/github-oauth/callback", OAuthAPIBaseURL: "https://api.github.test",
+		OAuthRedirectURL: "https://hub.test/api/v1/github-oauth/callback", OAuthAPIBaseURL: "https://api.github.test", APIBaseURL: "https://api.github.test",
 	}
 	gh := newFakeOAuthGitHub()
 	srv.githubOAuthClient = &http.Client{Transport: gh}
@@ -600,7 +600,7 @@ func expireAccessToken(t *testing.T, e *ghOAuthEnv) {
 	row := e.row()
 	future := time.Now().Add(30 * 24 * time.Hour)
 	ok, err := e.srv.githubOAuthStore().UpdateUserGitHubOAuth(context.Background(), e.user.ID, store.UserGitHubOAuthCond{Generation: row.Generation},
-		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{AccessEnc: row.AccessTokenEnc, RefreshEnc: row.RefreshTokenEnc,
+		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{IssuerAPIBase: row.IssuerAPIBase, AccessEnc: row.AccessTokenEnc, RefreshEnc: row.RefreshTokenEnc,
 			AccessExpiresAt: time.Now().Add(-time.Minute), RefreshExpiresAt: future}})
 	require.NoError(t, err)
 	require.True(t, ok)
@@ -674,7 +674,7 @@ func TestGitHubOAuth_DisconnectDecryptFailureKeepsCiphertext(t *testing.T) {
 	// A v2 envelope naming a key the ring lacks; bare plaintext would pass through the legacy cipher.
 	undecryptable := secretenvelope.FormatV2Value("nokey", []byte("0123456789abcdef0123456789abcdef"))
 	ok, err := e.srv.githubOAuthStore().UpdateUserGitHubOAuth(context.Background(), e.user.ID, store.UserGitHubOAuthCond{Generation: row.Generation},
-		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{AccessEnc: undecryptable, RefreshEnc: row.RefreshTokenEnc,
+		store.UserGitHubOAuthPatch{Tokens: &store.UserGitHubOAuthTokens{IssuerAPIBase: row.IssuerAPIBase, AccessEnc: undecryptable, RefreshEnc: row.RefreshTokenEnc,
 			AccessExpiresAt: time.Now().Add(time.Hour), RefreshExpiresAt: time.Now().Add(24 * time.Hour)}})
 	require.NoError(t, err)
 	require.True(t, ok)

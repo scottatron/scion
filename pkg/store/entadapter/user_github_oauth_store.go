@@ -90,6 +90,7 @@ func entUserGitHubOAuthToStore(r *ent.UserGitHubOAuth) *store.UserGitHubOAuth {
 		GitHubLogin:           derefOrZero(r.GithubLogin),
 		DisplayName:           derefOrZero(r.DisplayName),
 		NoreplyEmail:          derefOrZero(r.NoreplyEmail),
+		IssuerAPIBase:         r.IssuerAPIBase,
 		AccessTokenEnc:        derefOrZero(r.AccessTokenEnc),
 		RefreshTokenEnc:       derefOrZero(r.RefreshTokenEnc),
 		AccessTokenExpiresAt:  r.AccessTokenExpiresAt,
@@ -183,7 +184,8 @@ func (s *UserGitHubOAuthStore) updateUserGitHubOAuth(ctx context.Context, c *ent
 			SetDisplayName(id.DisplayName).SetNoreplyEmail(id.NoreplyEmail)
 	}
 	if t := p.Tokens; t != nil {
-		u.SetAccessTokenEnc(t.AccessEnc).SetRefreshTokenEnc(t.RefreshEnc).
+		u.SetIssuerAPIBase(t.IssuerAPIBase).
+			SetAccessTokenEnc(t.AccessEnc).SetRefreshTokenEnc(t.RefreshEnc).
 			SetAccessTokenExpiresAt(t.AccessExpiresAt).SetRefreshTokenExpiresAt(t.RefreshExpiresAt)
 	}
 	if p.WipeTokens {

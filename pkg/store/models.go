@@ -573,6 +573,13 @@ type AgentAppliedConfig struct {
 	// preserved across reincarnation.
 	GitHubTokenPreference string `json:"githubTokenPreference,omitempty"`
 
+	// GitHubUserTokenAPIBase is the normalized OAuth API base of the GitHub
+	// instance whose ghu_ token the last user-mode launch delivered. Token
+	// refresh is served only while the live OAuth instance still equals it,
+	// so a live OAuth settings change cannot send another instance's token to
+	// an agent whose credential helper targets the launch-time host.
+	GitHubUserTokenAPIBase string `json:"githubUserTokenAPIBase,omitempty"`
+
 	// AgentRoleGrandfathered records that AgentRole was assigned by the
 	// pre-role backfill, not by an explicit grant. It is provenance only.
 	// No decision path may read this field to grant, widen, or exempt
@@ -712,8 +719,11 @@ const GitHubTokenPreferenceInstallation = "installation"
 // for installation-only agents, the full api.IsBlockedInstallationGitHubEnvKey
 // set is withheld as well. Non-installation agents keep user-typed GH_* keys
 // visible so edit-page echoes do not drop them.
-func isRedactedResponseEnvKey(key string, installationOnly bool) bool {
-	if installationOnly {
+func isRedactedResponseEnvKey(key, githubTokenPref string) bool {
+	switch githubTokenPref {
+	case "user":
+		return api.IsBlockedGitHubUserOAuthEnvKey(key)
+	case GitHubTokenPreferenceInstallation:
 		return api.IsBlockedInstallationGitHubEnvKey(key)
 	}
 	return key == "GITHUB_TOKEN"
@@ -724,12 +734,12 @@ func isRedactedResponseEnvKey(key string, installationOnly bool) bool {
 // only on the freshly copied InlineConfig inside AgentAppliedConfig.ResponseView
 // for installation-only agents so redactInlineConfigForResponse and
 // redactCreateInputsForResponse keep their two-argument canAttach chain.
-func stripBlockedInstallationGitHubEnv(cfg *api.ScionConfig) {
+func stripBlockedGitHubEnv(cfg *api.ScionConfig, githubTokenPref string) {
 	if cfg == nil || len(cfg.Env) == 0 {
 		return
 	}
 	for k := range cfg.Env {
-		if api.IsBlockedInstallationGitHubEnvKey(k) {
+		if isRedactedResponseEnvKey(k, githubTokenPref) {
 			delete(cfg.Env, k)
 		}
 	}
@@ -758,10 +768,10 @@ func (ac *AgentAppliedConfig) ResponseView(canAttach bool) *AgentAppliedConfig {
 	view.GatheredAsNeededKeys = nil
 	view.InlineConfig = redactInlineConfigForResponse(ac.InlineConfig, canAttach)
 	view.CreateInputs = redactCreateInputsForResponse(ac.CreateInputs, canAttach)
-	if ac.GitHubTokenPreference == GitHubTokenPreferenceInstallation {
-		stripBlockedInstallationGitHubEnv(view.InlineConfig)
+	if ac.GitHubTokenPreference == GitHubTokenPreferenceInstallation || ac.GitHubTokenPreference == "user" {
+		stripBlockedGitHubEnv(view.InlineConfig, ac.GitHubTokenPreference)
 		if view.CreateInputs != nil {
-			stripBlockedInstallationGitHubEnv(view.CreateInputs.InlineConfig)
+			stripBlockedGitHubEnv(view.CreateInputs.InlineConfig, ac.GitHubTokenPreference)
 		}
 	}
 	return &view
@@ -932,10 +942,10 @@ func (ac AgentAppliedConfig) MarshalJSON() ([]byte, error) {
 	if !ac.envResponseVisible {
 		out.Env = nil
 	} else if len(out.Env) > 0 {
-		installationOnly := ac.GitHubTokenPreference == GitHubTokenPreferenceInstallation
+		pref := ac.GitHubTokenPreference
 		filtered := make(map[string]string, len(out.Env))
 		for k, v := range out.Env {
-			if isRedactedResponseEnvKey(k, installationOnly) {
+			if isRedactedResponseEnvKey(k, pref) {
 				continue
 			}
 			filtered[k] = v
@@ -1639,6 +1649,10 @@ type BrokerCapabilities struct {
 	// keys (ptone/scion#8058). The hub refuses to dispatch installation-only
 	// agents to a broker without it.
 	GitHubTokenInstallationOnly bool `json:"githubTokenInstallationOnly,omitempty"`
+	// GitHubUserTokenSync indicates the broker's sciontool follows heartbeat
+	// token generations and performs the user OAuth disconnect cutoff. The hub
+	// refuses to dispatch "user" GitHub token agents to a broker without it.
+	GitHubUserTokenSync bool `json:"githubUserTokenSync,omitempty"`
 	// HubGHCredentialRef indicates the broker populates githubCredentialRef
 	// on Hub-resolved gh:// skills so it resolves GH_* project PATs locally
 	// when the Hub omits DownloadToken (ptone/scion#9549).

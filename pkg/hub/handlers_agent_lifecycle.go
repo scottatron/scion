@@ -253,7 +253,7 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 	// live work un-stalled the agent changed its activity, so it publishes
 	// (ptone/scion#7855).
 	if statusUpdateIsHeartbeatOnly(status) && !result.Unstalled {
-		writeJSON(w, http.StatusOK, statusUpdateResult{Applied: true})
+		writeJSON(w, http.StatusOK, s.appliedStatusResult(ctx, id))
 		return
 	}
 
@@ -272,7 +272,7 @@ func (s *Server) updateAgentStatus(w http.ResponseWriter, r *http.Request, id st
 		s.agentLifecycleLog.Warn("Failed to fetch agent for status event", "agent_id", id, "error", err)
 	}
 
-	writeJSON(w, http.StatusOK, statusUpdateResult{Applied: true})
+	writeJSON(w, http.StatusOK, s.appliedStatusResult(ctx, id))
 }
 
 // statusUpdateResult.Reason values for a status report dropped because a
@@ -318,6 +318,30 @@ func statusGuardNoopReason(agent *store.Agent) string {
 type statusUpdateResult struct {
 	Applied bool   `json:"applied"`
 	Reason  string `json:"reason,omitempty"`
+	// GitHubTokenGeneration is the origin user's current GitHub OAuth token
+	// generation, present only for "user" token agents (contract §7.3).
+	GitHubTokenGeneration *int64 `json:"github_token_generation,omitempty"`
+}
+
+// appliedStatusResult builds the Applied reply, adding the origin user's OAuth
+// generation for user-mode agents. It reads the row only and never rotates.
+func (s *Server) appliedStatusResult(ctx context.Context, agentID string) statusUpdateResult {
+	res := statusUpdateResult{Applied: true}
+	st := s.githubOAuthStore()
+	if st == nil {
+		return res
+	}
+	agent, err := s.store.GetAgent(ctx, agentID)
+	if err != nil || !usesUserOAuthGitHubToken(agent) {
+		return res
+	}
+	row, err := st.GetUserGitHubOAuth(ctx, resolveOriginUserID(agent))
+	if err != nil || row == nil {
+		return res
+	}
+	gen := row.Generation
+	res.GitHubTokenGeneration = &gen
+	return res
 }
 
 // statusUpdateTouchesGuardedFields reports whether the update sets any field

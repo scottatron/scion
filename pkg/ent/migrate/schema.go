@@ -5621,6 +5621,7 @@ var (
 		{Name: "github_login", Type: field.TypeString, Nullable: true},
 		{Name: "display_name", Type: field.TypeString, Nullable: true},
 		{Name: "noreply_email", Type: field.TypeString, Nullable: true},
+		{Name: "issuer_api_base", Type: field.TypeString, Default: ""},
 		{Name: "access_token_enc", Type: field.TypeString, Nullable: true},
 		{Name: "refresh_token_enc", Type: field.TypeString, Nullable: true},
 		{Name: "access_token_expires_at", Type: field.TypeTime, Nullable: true},
@@ -5641,7 +5642,7 @@ var (
 		ForeignKeys: []*schema.ForeignKey{
 			{
 				Symbol:     "user_github_oauth_users_github_oauth",
-				Columns:    []*schema.Column{UserGithubOauthColumns[18]},
+				Columns:    []*schema.Column{UserGithubOauthColumns[19]},
 				RefColumns: []*schema.Column{UsersColumns[0]},
 				OnDelete:   schema.Cascade,
 			},

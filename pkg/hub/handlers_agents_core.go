@@ -638,6 +638,11 @@ type CreateAgentRequest struct {
 	// and before dispatch; never copied into AppliedConfig, CreateInputs, logs
 	// or audit payloads.
 	Secrets []AgentSecretInput `json:"secrets,omitempty"`
+
+	// GitHubToken selects the GitHub token delivery preference: "user" (per-user
+	// OAuth ghu_ via the Hub broker) or "user_preferred". Omitted lets the Hub
+	// default it (contract §8.1). Immutable after creation.
+	GitHubToken string `json:"githubToken,omitempty"`
 }
 
 // GCPIdentityAssignment specifies GCP identity configuration for agent creation.
@@ -2203,6 +2208,12 @@ func (s *Server) createAgentInProject(
 		ctx = withManagedAgentCreate(ctx)
 	}
 
+	if req.GitHubToken == DispatchAgentGitHubTokenInstallation || !validGitHubTokenPreferenceInput(req.GitHubToken) {
+		writeError(w, http.StatusBadRequest, ErrCodeInvalidRequest,
+			fmt.Sprintf("unsupported githubToken %q (supported: %s, %s)", req.GitHubToken, DispatchAgentGitHubTokenUser, DispatchAgentGitHubTokenUserPreferred), nil)
+		return
+	}
+
 	// The request's template, before any persistence or the existing-agent
 	// handling below: a template name or ID, never a host directory or a
 	// remote source (templateRefAllowed). Defaults are checked where they
@@ -2313,6 +2324,14 @@ func (s *Server) createAgentInProject(
 			parentGitHubTokenPref = DispatchAgentGitHubTokenInstallation
 			roleLadder = roleLadderInstallation
 			tokenSource = tokenSourceParentPreference
+		} else if parentAgent, perr := s.store.GetAgent(ctx, agentIdent.ID()); perr != nil {
+			slog.Warn("Agent create refused: failed to verify parent GitHub token preference",
+				"parent_agent_id", agentIdent.ID(), "error", perr)
+			writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
+				"Could not verify parent agent GitHub token preference; retry", nil)
+			return
+		} else if usesUserOAuthGitHubToken(parentAgent) {
+			parentGitHubTokenPref = DispatchAgentGitHubTokenUser
 		}
 		effectiveMax := projectMax
 		if parentUsesInst {
@@ -2850,6 +2869,37 @@ func (s *Server) createAgentInProject(
 		agent.AppliedConfig.GitHubTokenPreference = DispatchAgentGitHubTokenInstallation
 		if agent.AppliedConfig.CreateInputs != nil {
 			agent.AppliedConfig.CreateInputs.GitHubTokenPreference = DispatchAgentGitHubTokenInstallation
+		}
+	} else {
+		pref := req.GitHubToken
+		callerIsAgent := GetAgentIdentityFromContext(ctx) != nil
+		switch {
+		case parentGitHubTokenPref == DispatchAgentGitHubTokenUser:
+			pref = DispatchAgentGitHubTokenUser
+		case callerIsAgent && pref == DispatchAgentGitHubTokenUser:
+			// A child may only be "user" when its parent is (contract §7.1).
+			writeError(w, http.StatusForbidden, ErrCodeForbidden,
+				"githubToken \"user\" requires a parent agent using per-user GitHub tokens", nil)
+			return
+		case !callerIsAgent && pref == "" && roleCanRefreshGitHubUserToken(effectiveRole) && s.githubUserDefaultEligible(ctx, resolveOriginUserID(agent), project):
+			pref = DispatchAgentGitHubTokenUser
+		}
+		if pref == DispatchAgentGitHubTokenUser {
+			if err := s.githubOAuthConnectedStatus(ctx, resolveOriginUserID(agent)); err != nil {
+				var ae *githubAuthRequiredError
+				if errors.As(err, &ae) {
+					writeGitHubAuthRequired(w, ae)
+				} else {
+					writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable, "Could not verify GitHub connection; retry", nil)
+				}
+				return
+			}
+		}
+		if pref != "" {
+			agent.AppliedConfig.GitHubTokenPreference = pref
+			if agent.AppliedConfig.CreateInputs != nil {
+				agent.AppliedConfig.CreateInputs.GitHubTokenPreference = pref
+			}
 		}
 	}
 
@@ -3822,7 +3872,7 @@ func (s *Server) createAgentInProject(
 					// dispatched. Rolled back as a failed intent write.
 					failCreate(createRollback{Stage: createStageRunIntent, Cause: err}, func() { writeRunIntentError(w, err, agent.ID) })
 					return
-				} else if !errors.Is(err, store.ErrDeleteInProgress) && s.writeStartClaimError(ctx, w, err, agent.ID) {
+				} else if !errors.Is(err, store.ErrDeleteInProgress) && !isGitHubAuthRequired(err) && s.writeStartClaimError(ctx, w, err, agent.ID) {
 					// Refused by the start claim before dispatch (held, or
 					// not eligible), or the claim was lost while the create
 					// ran: a stop superseded it, and whatever was
@@ -3931,7 +3981,7 @@ func (s *Server) createAgentInProject(
 					// dispatched. Rolled back as a failed intent write.
 					failCreate(createRollback{Stage: createStageRunIntent, Cause: err}, func() { writeRunIntentError(w, err, agent.ID) })
 					return
-				} else if !errors.Is(err, store.ErrDeleteInProgress) && s.writeStartClaimError(ctx, w, err, agent.ID) {
+				} else if !errors.Is(err, store.ErrDeleteInProgress) && !isGitHubAuthRequired(err) && s.writeStartClaimError(ctx, w, err, agent.ID) {
 					// Refused by the start claim before dispatch (held, or
 					// not eligible), or the claim was lost while the create
 					// ran: a stop superseded it, and whatever was
@@ -4347,12 +4397,13 @@ func isTerminalAgentPhase(phase string) bool {
 // env-gather key slice when agent uses installation-only GitHub tokens so the
 // failure check and the returned EnvGatherResponse agree on the same needs set.
 func filterInstallationEnvGatherKeys(agent *store.Agent, keys []string) []string {
-	if !usesInstallationGitHubToken(agent) || len(keys) == 0 {
+	doors := githubDoorsFor(agent)
+	if !doors.closed() || len(keys) == 0 {
 		return keys
 	}
 	out := make([]string, 0, len(keys))
 	for _, k := range keys {
-		if isBlockedInstallationGitHubEnvKey(k) {
+		if doors.blocksEnvKey(k) {
 			continue
 		}
 		out = append(out, k)
@@ -4369,7 +4420,7 @@ func (s *Server) buildEnvGatherResponse(ctx context.Context, agent *store.Agent,
 	// TZ is never gathered: never forward it to the CLI as a need, even if
 	// an older broker reported one the dispatcher did not already remove.
 	takeTZGatherNeed(brokerReqs)
-	installationOnly := usesInstallationGitHubToken(agent)
+	doors := githubDoorsFor(agent)
 
 	resp := &EnvGatherResponse{
 		AgentID:   agent.ID,
@@ -4391,7 +4442,7 @@ func (s *Server) buildEnvGatherResponse(ctx context.Context, agent *store.Agent,
 
 	// Label each key the Hub provided with the source whose value won.
 	for _, key := range brokerReqs.HubHas {
-		if installationOnly && isBlockedInstallationGitHubEnvKey(key) {
+		if doors.blocksEnvKey(key) {
 			continue
 		}
 		if key == agentTZEnvKey {
@@ -4415,7 +4466,7 @@ func (s *Server) buildEnvGatherResponse(ctx context.Context, agent *store.Agent,
 	if len(brokerReqs.SecretInfo) > 0 {
 		resp.SecretInfo = make(map[string]SecretKeyInfo, len(brokerReqs.SecretInfo))
 		for k, v := range brokerReqs.SecretInfo {
-			if installationOnly && isBlockedInstallationGitHubEnvKey(k) {
+			if doors.blocksEnvKey(k) {
 				continue
 			}
 			resp.SecretInfo[k] = SecretKeyInfo{
@@ -7624,7 +7675,10 @@ func dispatchCreateErrorResponseForBroker(w http.ResponseWriter, err error, agen
 		return
 	}
 
+	var authRequired *githubAuthRequiredError
 	switch {
+	case errors.As(err, &authRequired):
+		writeGitHubAuthRequired(w, authRequired)
 	case relayDispatchRefusal(w, err):
 		// Response already written.
 	case relayWorkspaceStorageUnconfigured(w, err):

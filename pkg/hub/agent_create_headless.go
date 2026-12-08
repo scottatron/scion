@@ -176,6 +176,7 @@ type headlessResolvedRole struct {
 	tokenSource       string
 	parentUsesInst    bool
 	parentInstDecided bool
+	parentUsesUser    bool
 }
 
 const (
@@ -450,7 +451,7 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 		return nil, fmt.Errorf("dispatch_agent payload: agentName is required")
 	}
 	switch hc.GitHubToken {
-	case "", DispatchAgentGitHubTokenInstallation, DispatchAgentGitHubTokenUserPreferred:
+	case "", DispatchAgentGitHubTokenInstallation, DispatchAgentGitHubTokenUserPreferred, DispatchAgentGitHubTokenUser:
 	default:
 		return nil, fmt.Errorf("%w: %q", errHeadlessInvalidGitHubToken, hc.GitHubToken)
 	}
@@ -641,7 +642,8 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 	if hc.resolvedRole.parentInstDecided {
 		parentUsesInst = hc.resolvedRole.parentUsesInst
 		if hc.Authority.PrincipalKind == store.DelegationPrincipalAgent && hc.Authority.agent != nil {
-			if usesInstallationGitHubToken(hc.Authority.agent) != parentUsesInst {
+			if usesInstallationGitHubToken(hc.Authority.agent) != parentUsesInst ||
+				usesUserOAuthGitHubToken(hc.Authority.agent) != hc.resolvedRole.parentUsesUser {
 				return nil, errHeadlessTokenDecisionMismatch
 			}
 		}
@@ -654,6 +656,18 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 	}
 	if parentUsesInst {
 		effectiveGitHubToken = DispatchAgentGitHubTokenInstallation
+	} else {
+		parentUsesUser := hc.resolvedRole.parentUsesUser
+		if !hc.resolvedRole.parentInstDecided {
+			var uerr error
+			parentUsesUser, uerr = s.parentAgentUsesUserGitHubToken(ctx, hc.Authority)
+			if uerr != nil {
+				return nil, fmt.Errorf("%w: %s: %w", errAgentCreatorUnreadable, hc.Authority.PrincipalID, uerr)
+			}
+		}
+		if parentUsesUser {
+			effectiveGitHubToken = DispatchAgentGitHubTokenUser
+		}
 	}
 	if hc.resolvedRole.roleLadder != "" {
 		if effectiveGitHubToken == DispatchAgentGitHubTokenInstallation && hc.resolvedRole.roleLadder != roleLadderInstallation {
@@ -672,9 +686,14 @@ func (s *Server) createAgentHeadless(ctx context.Context, hc HeadlessCreate) (*s
 			agent.AppliedConfig.CreateInputs.GitHubTokenPreference = effectiveGitHubToken
 		}
 	}
-	if usesInstallationGitHubToken(agent) {
+	if usesClosedGitHubTokenDoors(agent) {
 		if err := checkBrokerGitHubTokenInstallationOnlyCapability(scheduledBroker); err != nil {
 			return nil, fmt.Errorf("scheduled dispatch of agent %q: %w", slug, err)
+		}
+		if usesUserOAuthGitHubToken(agent) {
+			if err := checkBrokerGitHubUserTokenSyncCapability(scheduledBroker); err != nil {
+				return nil, fmt.Errorf("scheduled dispatch of agent %q: %w", slug, err)
+			}
 		}
 	}
 

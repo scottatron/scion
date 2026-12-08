@@ -24,7 +24,6 @@ import (
 
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/hub/trigger/source"
-	"github.com/GoogleCloudPlatform/scion/pkg/secret"
 	"github.com/GoogleCloudPlatform/scion/pkg/store"
 )
 
@@ -49,6 +48,15 @@ func (githubCredentialInjector) Inject(
 ) (source.CredentialInjectionResult, error) {
 	if d == nil || req == nil {
 		return source.CredentialInjectionResult{}, nil
+	}
+	if usesUserOAuthGitHubToken(req.Agent) && !isShellAgent(req.Agent) {
+		secrets, asNeeded, err := d.deliverUserGitHubToken(
+			ctx, req.Agent, req.ResolvedEnv, &req.EnvClassifications,
+			req.ResolvedSecrets, req.AvailableAsNeededKeys, req.Operation,
+		)
+		req.ResolvedSecrets = secrets
+		req.AvailableAsNeededKeys = asNeeded
+		return source.CredentialInjectionResult{}, err
 	}
 	filteredSecrets, filteredAsNeeded, ownAppToken := d.deliverGitHubToken(
 		ctx,
@@ -175,7 +183,7 @@ func (githubCredentialInjector) Inject(
 //     (authorizeBrokerMaterial refuses non-user identities); defence in depth]):
 //     Server.listSecrets, Server.handleProjectSecrets, Server.handleBrokerSecrets
 //     (handlers_env_secrets.go) -> check callerAgentUsesInstallationGitHubToken
-//     (fail-closed), omit blocked secrets via withoutInstallationBlockedSecrets
+//     (fail-closed), omit blocked secrets via githubDoors.withoutBlockedSecrets
 //     (isBlockedInstallationGitHubSecret).
 //   - Cross-agent observation and control (ActionAttach, ActionLifecycle, and
 //     response env visibility):
@@ -271,10 +279,45 @@ func checkBrokerGitHubTokenInstallationOnlyCapability(broker *store.RuntimeBroke
 	return &brokerLacksGitHubTokenInstallationOnlyError{broker: name}
 }
 
-// gateGitHubTokenInstallationOnly enforces that installation-only agents are
-// only dispatched to brokers advertising Capabilities.GitHubTokenInstallationOnly.
+// ErrBrokerLacksGitHubUserTokenSync is returned when a "user" OAuth GitHub
+// token agent is dispatched to a Runtime Broker that does not advertise
+// Capabilities.GitHubUserTokenSync: its sciontool could not follow token
+// generations or perform the disconnect cutoff. The broker supplies the
+// agent's sciontool, so the capability is the image-compatibility boundary.
+var ErrBrokerLacksGitHubUserTokenSync = errors.New("broker does not support GitHub user token refresh and disconnect cutoff; upgrade the Runtime Broker to a version that advertises githubUserTokenSync")
+
+type brokerLacksGitHubUserTokenSyncError struct {
+	broker string
+}
+
+func (e *brokerLacksGitHubUserTokenSyncError) Error() string {
+	if e.broker == "" {
+		return ErrBrokerLacksGitHubUserTokenSync.Error()
+	}
+	return fmt.Sprintf("broker %s does not support GitHub user token refresh and disconnect cutoff; upgrade the Runtime Broker to a version that advertises githubUserTokenSync", e.broker)
+}
+
+func (e *brokerLacksGitHubUserTokenSyncError) Unwrap() []error {
+	return []error{ErrBrokerLacksGitHubUserTokenSync, errStartRequestNotSent}
+}
+
+// checkBrokerGitHubUserTokenSyncCapability fails closed when broker does not
+// advertise GitHubUserTokenSync.
+func checkBrokerGitHubUserTokenSyncCapability(broker *store.RuntimeBroker) error {
+	if broker != nil && broker.Capabilities != nil && broker.Capabilities.GitHubUserTokenSync {
+		return nil
+	}
+	name := ""
+	if broker != nil {
+		name = brokerDisplayName(broker)
+	}
+	return &brokerLacksGitHubUserTokenSyncError{broker: name}
+}
+
+// gateGitHubTokenInstallationOnly enforces that installation-only and "user"
+// OAuth agents (closed credential doors) are only dispatched to brokers advertising Capabilities.GitHubTokenInstallationOnly.
 func (d *HTTPAgentDispatcher) gateGitHubTokenInstallationOnly(ctx context.Context, agent *store.Agent) error {
-	if !usesInstallationGitHubToken(agent) {
+	if !usesClosedGitHubTokenDoors(agent) {
 		return nil
 	}
 	if d.store == nil || agent == nil || agent.RuntimeBrokerID == "" {
@@ -284,7 +327,13 @@ func (d *HTTPAgentDispatcher) gateGitHubTokenInstallationOnly(ctx context.Contex
 	if err != nil {
 		return fmt.Errorf("failed to load runtime broker for installation-only GitHub token capability check: %w (%w)", err, errStartRequestNotSent)
 	}
-	return checkBrokerGitHubTokenInstallationOnlyCapability(broker)
+	if err := checkBrokerGitHubTokenInstallationOnlyCapability(broker); err != nil {
+		return err
+	}
+	if usesUserOAuthGitHubToken(agent) {
+		return checkBrokerGitHubUserTokenSyncCapability(broker)
+	}
+	return nil
 }
 
 // isGitHubTokenEnvKey reports whether key is a GitHub token environment
@@ -370,24 +419,24 @@ func (s *Server) parentAgentUsesInstallationGitHubToken(ctx context.Context, aut
 // store lookup fails, this fails closed: store.ErrNotFound (deleted caller)
 // writes HTTP 403 without retry advice; other lookup errors write HTTP 503
 // ErrCodeUnavailable, returning (false, false) so the handler aborts.
-func (s *Server) callerAgentUsesInstallationGitHubToken(w http.ResponseWriter, ctx context.Context) (installationOnly bool, ok bool) {
+func (s *Server) callerAgentUsesInstallationGitHubToken(w http.ResponseWriter, ctx context.Context) (installationOnly githubDoors, ok bool) {
 	agentIdent := GetAgentIdentityFromContext(ctx)
 	if agentIdent == nil {
-		return false, true
+		return doorsOpen, true
 	}
-	usesInst, err := s.agentHasInstallationGitHubTokenPreference(ctx, agentIdent.ID())
+	usesInst, err := s.agentGitHubDoors(ctx, agentIdent.ID())
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			slog.Warn("Refusing material read: calling agent record no longer exists",
 				"agent_id", agentIdent.ID())
 			Forbidden(w)
-			return false, false
+			return doorsOpen, false
 		}
 		slog.Warn("Refusing material read: failed to verify calling agent GitHub token preference",
 			"agent_id", agentIdent.ID(), "error", err)
 		writeError(w, http.StatusServiceUnavailable, ErrCodeUnavailable,
 			"Could not verify agent GitHub token preference; retry", nil)
-		return false, false
+		return doorsOpen, false
 	}
 	return usesInst, true
 }
@@ -395,7 +444,7 @@ func (s *Server) callerAgentUsesInstallationGitHubToken(w http.ResponseWriter, c
 type callerGitHubTokenPrefCacheKey struct{}
 
 type callerGitHubTokenPrefEntry struct {
-	usesInst bool
+	usesInst githubDoors
 	err      error
 }
 
@@ -414,9 +463,9 @@ func withCallerGitHubTokenPrefCache(ctx context.Context) context.Context {
 	return context.WithValue(ctx, callerGitHubTokenPrefCacheKey{}, &callerGitHubTokenPrefCache{})
 }
 
-func (s *Server) agentHasInstallationGitHubTokenPreferenceCached(ctx context.Context, agentID string) (bool, error) {
+func (s *Server) agentHasInstallationGitHubTokenPreferenceCached(ctx context.Context, agentID string) (githubDoors, error) {
 	if agentID == "" {
-		return false, nil
+		return doorsOpen, nil
 	}
 	cache, _ := ctx.Value(callerGitHubTokenPrefCacheKey{}).(*callerGitHubTokenPrefCache)
 	if cache != nil {
@@ -427,7 +476,7 @@ func (s *Server) agentHasInstallationGitHubTokenPreferenceCached(ctx context.Con
 		}
 		cache.mu.Unlock()
 	}
-	usesInst, err := s.agentHasInstallationGitHubTokenPreference(ctx, agentID)
+	usesInst, err := s.agentGitHubDoors(ctx, agentID)
 	if cache != nil {
 		cache.mu.Lock()
 		if cache.entries == nil {
@@ -442,7 +491,8 @@ func (s *Server) agentHasInstallationGitHubTokenPreferenceCached(ctx context.Con
 // installationAgentCrossAgentDenied reports whether an agent caller using
 // GitHubTokenPreference == "installation" must be refused ActionAttach,
 // ActionLifecycle, or cross-agent env views on target because target does not
-// also carry GitHubTokenPreference == "installation" (Stage 2 §5.1a).
+// also carry GitHubTokenPreference == "installation" (Stage 2 §5.1a). A
+// "user" OAuth caller is likewise limited to "user" peers.
 //
 // Own descendants inherit "installation" at create time and are unaffected.
 // Lookup errors fail closed: store.ErrNotFound (deleted caller) returns
@@ -459,53 +509,21 @@ func (s *Server) installationAgentCrossAgentDenied(ctx context.Context, identity
 	if target != nil && target.ID == agentIdent.ID() {
 		return false, false, ""
 	}
-	if usesInstallationGitHubToken(target) {
-		return false, false, ""
-	}
-	callerInst, err := s.agentHasInstallationGitHubTokenPreferenceCached(ctx, agentIdent.ID())
+	targetDoors := githubDoorsFor(target)
+	callerDoors, err := s.agentHasInstallationGitHubTokenPreferenceCached(ctx, agentIdent.ID())
 	if err != nil {
 		if errors.Is(err, store.ErrNotFound) {
 			return true, false, "installation github token caller record not found"
 		}
 		return true, true, "installation github token caller lookup failed: " + err.Error()
 	}
-	if callerInst {
-		return true, false, "installation-only agent may not attach to or control non-installation peer agent"
+	// A closed-door caller may only reach peers in the same GitHub token
+	// mode: installation callers keep §5.1a, and "user" callers may still
+	// control their own "user" descendants (which inherit the preference).
+	if callerDoors.closed() && callerDoors != targetDoors {
+		return true, false, "GitHub-token-restricted agent may not attach to or control a peer agent in a different GitHub token mode"
 	}
 	return false, false, ""
-}
-
-// withoutInstallationBlockedEnvVars omits env vars whose key is blocked for
-// installation-only agents.
-func withoutInstallationBlockedEnvVars(envVars []store.EnvVar) []store.EnvVar {
-	if len(envVars) == 0 {
-		return envVars
-	}
-	out := make([]store.EnvVar, 0, len(envVars))
-	for _, ev := range envVars {
-		if isBlockedInstallationGitHubEnvKey(ev.Key) {
-			continue
-		}
-		out = append(out, ev)
-	}
-	return out
-}
-
-// withoutInstallationBlockedSecrets omits secret metadata whose Name or Target
-// (including file-type gh/git credential paths) is blocked for
-// installation-only agents.
-func withoutInstallationBlockedSecrets(metas []secret.SecretMeta) []secret.SecretMeta {
-	if len(metas) == 0 {
-		return metas
-	}
-	out := make([]secret.SecretMeta, 0, len(metas))
-	for _, m := range metas {
-		if isBlockedInstallationGitHubSecret(m.SecretType, m.Name, m.Target) {
-			continue
-		}
-		out = append(out, m)
-	}
-	return out
 }
 
 // hasGitHubMintProjectForHeadless reports whether the hub dispatcher can
@@ -626,6 +644,15 @@ func (d *HTTPAgentDispatcher) deliverGitHubToken(
 	// project GitHub App credentials or SCION_GITHUB_* / SCION_USER_GITHUB_TOKEN
 	// stamping (ptone/scion#8812 §14).
 	if isShellAgent(agent) {
+		return resolvedSecrets, asNeededKeys, ""
+	}
+
+	// "user" agents get their token only from deliverUserGitHubToken; never
+	// mint or pass through anything else here.
+	if usesUserOAuthGitHubToken(agent) {
+		resolvedSecrets, asNeededKeys = stripUserOAuthBlockedMaterial(
+			resolvedEnv, envClassifications, resolvedSecrets, asNeededKeys,
+		)
 		return resolvedSecrets, asNeededKeys, ""
 	}
 

@@ -1013,6 +1013,28 @@ func TestStatusHandler_ReplaceActivityIf(t *testing.T) {
 	assert.Equal(t, "waiting_for_input", readAgentInfo(t, statusPath).Activity)
 }
 
+func TestStatusHandler_ReplaceActivityAndMessageIf(t *testing.T) {
+	statusPath := filepath.Join(t.TempDir(), "agent-info.json")
+	h := &StatusHandler{StatusPath: statusPath}
+	require.NoError(t, h.UpdatePhaseAndMessage(state.PhaseRunning, state.ActivityGitHubAuthRequired, "reconnect"))
+
+	swapped, err := h.ReplaceActivityAndMessageIf(state.ActivityGitHubAuthRequired, state.ActivityIdle, "")
+	require.NoError(t, err)
+	assert.True(t, swapped)
+	raw := readAgentInfoMap(t, statusPath)
+	assert.Equal(t, "idle", raw["activity"])
+	assert.NotContains(t, raw, "detail")
+
+	// A newer harness_error and its reason survive when the activity differs.
+	require.NoError(t, h.UpdatePhaseAndMessage(state.PhaseRunning, state.ActivityHarnessError, "boom"))
+	swapped, err = h.ReplaceActivityAndMessageIf(state.ActivityGitHubAuthRequired, state.ActivityIdle, "")
+	require.NoError(t, err)
+	assert.False(t, swapped)
+	info := readAgentInfo(t, statusPath)
+	assert.Equal(t, "harness_error", info.Activity)
+	assert.Equal(t, "boom", readAgentInfoMap(t, statusPath)["detail"].(map[string]interface{})["message"])
+}
+
 func TestStatusHandler_InitRunIDStampedWithActivity(t *testing.T) {
 	statusPath := filepath.Join(t.TempDir(), "agent-info.json")
 	h := &StatusHandler{StatusPath: statusPath, InitRunID: "nonce-run-42"}

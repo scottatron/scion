@@ -5896,6 +5896,39 @@ func TestInstallationAgentDefaultRole_CarryInjectionDecisionToCreate(t *testing.
 		assert.Equal(t, DispatchAgentGitHubTokenInstallation, child.AppliedConfig.GitHubTokenPreference)
 	})
 
+	t.Run("user_mode_parent_trigger_creates_child_inheriting_user", func(t *testing.T) {
+		broker, err := f.store.GetRuntimeBroker(ctx, f.broker.ID)
+		require.NoError(t, err)
+		broker.Capabilities = &store.BrokerCapabilities{HomeFiles: true, GitHubTokenInstallationOnly: true, GitHubUserTokenSync: true}
+		require.NoError(t, f.store.UpdateRuntimeBroker(ctx, broker))
+
+		parent, ident := createParent(t, "l1-parent-user", DispatchAgentGitHubTokenUser)
+		req, fireAuth := buildTriggerFireReq(t, "l1-trig-user", DispatchAgentEventPayload{
+			AgentName:   "l1-child-user",
+			Template:    "developer",
+			Task:        "run",
+			GithubToken: DispatchAgentGitHubTokenInstallation,
+		}, parent)
+
+		authz, refusal, err := action.Authorize(ctx, req, fireAuth, ident)
+		require.NoError(t, err)
+		require.Nil(t, refusal)
+		da, ok := authz.(*dispatchAgentAuthorized)
+		require.True(t, ok)
+		assert.True(t, da.resolvedRole.parentUsesUser)
+		assert.False(t, da.resolvedRole.parentUsesInst)
+		assert.Equal(t, roleLadderGeneral, da.resolvedRole.roleLadder)
+		assert.Equal(t, tokenSourceParentPreference, da.resolvedRole.tokenSource)
+
+		// The fixture has no GitHub OAuth, so dispatch fails closed on the
+		// missing user token. Reaching it proves the headless create guards
+		// accepted the inherited "user" decision (no decision mismatch).
+		_, fErr := action.Fire(ctx, req, authz)
+		require.Error(t, fErr)
+		assert.NotErrorIs(t, fErr, errHeadlessTokenDecisionMismatch)
+		assert.Contains(t, fErr.Error(), "github user token unavailable")
+	})
+
 	t.Run("inconsistent_carried_decision_fails_closed_content_free", func(t *testing.T) {
 		parentInst, parentInstIdent := createParent(t, "l1-parent-disagree-inst", DispatchAgentGitHubTokenInstallation)
 		parentGen, parentGenIdent := createParent(t, "l1-parent-disagree-gen", DispatchAgentGitHubTokenUserPreferred)

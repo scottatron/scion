@@ -81,9 +81,9 @@ func TestGitHubTokenSerializerStrip_InstallationOnlyVsNonInstallation(t *testing
 				"env": json.RawMessage(`{"GITHUB_TOKEN":"ghp_1","GH_TOKEN":"ghp_2","GH_ENTERPRISE_TOKEN":"ghp_3","GITHUB_ENTERPRISE_TOKEN":"ghp_4","SCION_USER_GITHUB_TOKEN":"true","SAFE_VAR":"keep_me"}`),
 			},
 		}
-		pendingRaw, err := json.Marshal(pending.ResponseViewForGitHubPolicy(true, true))
+		pendingRaw, err := json.Marshal(pending.ResponseViewForGitHubPolicy(true, GitHubTokenPreferenceInstallation))
 		if err != nil {
-			t.Fatalf("json.Marshal(pending.ResponseViewForGitHubPolicy(true, true)): %v", err)
+			t.Fatalf("json.Marshal(pending.ResponseViewForGitHubPolicy(true, installation)): %v", err)
 		}
 		var decodedPending struct {
 			Config struct {
@@ -164,4 +164,49 @@ func TestGitHubTokenSerializerStrip_InstallationOnlyVsNonInstallation(t *testing
 			t.Errorf("pendingConfig.env = %v, want GH_TOKEN and GH_ENTERPRISE_TOKEN preserved", decodedPending.Config.Env)
 		}
 	})
+}
+
+func TestResponseView_UserModeStripsWiderKeySet(t *testing.T) {
+	ac := &AgentAppliedConfig{
+		GitHubTokenPreference: "user",
+		Env: map[string]string{
+			"COPILOT_GITHUB_TOKEN":   "x",
+			"GITHUB_CLIENT_SECRET":   "x",
+			"github_oauth.client_id": "x",
+			"GH_TOKEN":               "x",
+			"SAFE_VAR":               "keep_me",
+		},
+	}
+	raw, err := json.Marshal(ac.ResponseView(true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out struct {
+		Env map[string]string `json:"env"`
+	}
+	if err := json.Unmarshal(raw, &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Env) != 1 || out.Env["SAFE_VAR"] != "keep_me" {
+		t.Fatalf("env = %v, want only SAFE_VAR", out.Env)
+	}
+
+	pending := &AgentPendingConfig{Config: map[string]json.RawMessage{
+		"env": json.RawMessage(`{"COPILOT_GITHUB_TOKEN":"x","github_oauth.k":"x","SAFE_VAR":"keep_me"}`),
+	}}
+	praw, err := json.Marshal(pending.ResponseViewForGitHubPolicy(true, "user"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var pout struct {
+		Config struct {
+			Env map[string]string `json:"env"`
+		} `json:"config"`
+	}
+	if err := json.Unmarshal(praw, &pout); err != nil {
+		t.Fatal(err)
+	}
+	if len(pout.Config.Env) != 1 || pout.Config.Env["SAFE_VAR"] != "keep_me" {
+		t.Fatalf("pending env = %v, want only SAFE_VAR", pout.Config.Env)
+	}
 }

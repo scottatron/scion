@@ -1906,6 +1906,7 @@ func Spec() []TableFixture {
 			"generation": int64(1), "github_user_id": int64(424242),
 			"github_login": "octocat-fixture", "display_name": "Octocat Fixture",
 			"noreply_email":    "424242+octocat-fixture@users.noreply.github.com",
+			"issuer_api_base":  "https://api.github.com",
 			"access_token_enc": "enc:v1:fixture-access", "refresh_token_enc": "enc:v1:fixture-refresh",
 			"access_token_expires_at":  baseTime.Add(8 * time.Hour),
 			"refresh_token_expires_at": baseTime.Add(180 * 24 * time.Hour),

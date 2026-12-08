@@ -73,6 +73,10 @@ func (UserGitHubOAuth) Fields() []ent.Field {
 		field.String("noreply_email").
 			Optional().
 			Nillable(),
+		// issuer_api_base is the normalized GitHub API base of the instance
+		// whose OAuth config minted the stored tokens; empty means unknown.
+		field.String("issuer_api_base").
+			Default(""),
 		field.String("access_token_enc").
 			Optional().
 			Nillable().

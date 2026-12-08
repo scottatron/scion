@@ -1223,7 +1223,13 @@ func (s *Server) writeStartClaimError(ctx context.Context, w http.ResponseWriter
 		ref.write(w)
 		return true
 	}
+	var authRequired *githubAuthRequiredError
 	switch {
+	case errors.As(err, &authRequired):
+		// A user-mode agent whose origin user is disconnected: the start is
+		// refused with the connect hint, never with another token.
+		writeGitHubAuthRequired(w, authRequired)
+		return true
 	case errors.Is(err, errStartingWrite):
 		// The starting write before dispatch failed (409 when the stored
 		// phase moved on), as beginStartDispatchHTTP answers.
@@ -1298,4 +1304,13 @@ func (s *Server) releaseSupersededClaim(ctx context.Context, agentID, claimID st
 			}
 			return nil
 		})
+}
+
+// isGitHubAuthRequired reports whether err is a launch-time GitHub
+// reauthorization refusal. Create rolls the agent back before answering it
+// (dispatchCreateErrorResponseForBroker maps it to 409), so create skips the
+// start-claim shortcut for it.
+func isGitHubAuthRequired(err error) bool {
+	var authRequired *githubAuthRequiredError
+	return errors.As(err, &authRequired)
 }

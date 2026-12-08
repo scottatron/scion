@@ -45,7 +45,7 @@ func (s initEnvironSite) String() string {
 // through initenv or rootexec rather than inheriting os.Environ().
 var allowedInitEnvironSites = map[initEnvironSite]string{
 	{File: "init.go", Decl: "reExecWithCleanEnv"}:      "environ-purge re-exec after secret staging",
-	{File: "init.go", Decl: "writeEnvFile"}:            "writes SCION_* workload recovery file ~/.scion/scion-env",
+	{File: "init.go", Decl: "writeEnvFileErr"}:         "writes SCION_* workload recovery file ~/.scion/scion-env",
 	{File: "init_conduit.go", Decl: "harnessShellEnv"}: "supervisor scheduled-exec workload env handoff",
 	{File: "init_conduit.go", Decl: "sshSessionEnv"}:   "supervisor SSH-session workload env handoff",
 }

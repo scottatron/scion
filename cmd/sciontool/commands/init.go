@@ -1549,6 +1549,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 	var tokenRefreshDone <-chan struct{}
 	var ghTokenRefreshCancel context.CancelFunc
 	var ghTokenRefreshDone <-chan struct{}
+	// ghTokenSyncer carries the per-user GitHub token generation between the
+	// heartbeat loop (which observes it) and the refresh loop (which acts).
+	ghTokenSyncer := hub.NewGitHubTokenSyncer()
 	var delegationHelper *delegation.Helper
 	var readyWatchCancel context.CancelFunc
 	var readyWatchDone chan struct{}
@@ -1695,6 +1698,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 				OnSuccess: func() {
 					log.Debug("Heartbeat sent successfully")
 				},
+				OnGitHubGeneration: ghTokenSyncer.ObserveGeneration,
 				// Live work (ptone/scion#7855, ptone/scion#9282): the Hub keeps
 				// an agent with active/uncollected Conduit exec work, an
 				// attached terminal, a tool call in flight, or CPU work from
@@ -1817,8 +1821,15 @@ func RunInit(args []string, opts InitRunOptions) int {
 		}
 
 		// Start GitHub App token refresh loop if enabled
-		if hub.IsGitHubAppEnabled() && hubClient != nil && hubClient.IsConfigured() {
+		_, userTokenMode := os.LookupEnv(hub.EnvGitHubTokenGeneration)
+		if (hub.IsGitHubAppEnabled() || userTokenMode) && hubClient != nil && hubClient.IsConfigured() {
 			tokenPath := hub.GitHubTokenPath()
+
+			if id := userModeGitIdentity(); userTokenMode && id != nil {
+				if err := hub.SyncGitIdentity(filepath.Join(agentHome, ".gitconfig"), id, targetUID, targetGID); err != nil {
+					log.Error("Failed to sync launch git identity: %v", err)
+				}
+			}
 
 			// Write the initial token to the token file so consumers can read it.
 			// Init runs as root, so chown the file to the scion user so the
@@ -1851,8 +1862,12 @@ func RunInit(args []string, opts InitRunOptions) int {
 					if err := hub.WriteGitHubTokenExpiry(tokenPath, ghTokenExpiry, targetUID, targetGID); err != nil {
 						log.Error("Failed to write initial GitHub token expiry file: %v", err)
 					}
-					// Schedule first refresh 10 minutes before expiry (tokens last 1 hour)
+					// Schedule first refresh 10 minutes before expiry (tokens last 1 hour);
+					// per-user tokens last 8 hours and refresh 110 minutes early.
 					ghRefreshAt := ghTokenExpiry.Add(-10 * time.Minute)
+					if userTokenMode {
+						ghRefreshAt = hub.NextGitHubRefreshAt(ghTokenExpiry, true)
+					}
 					if ghRefreshAt.Before(time.Now()) {
 						if time.Now().Before(ghTokenExpiry) {
 							ghRefreshAt = time.Now()
@@ -1870,10 +1885,20 @@ func RunInit(args []string, opts InitRunOptions) int {
 						var ghTokenRefreshCtx context.Context
 						ghTokenRefreshCtx, ghTokenRefreshCancel = context.WithCancel(context.Background())
 						ghTokenRefreshDone = hubClient.StartGitHubTokenRefresh(ghTokenRefreshCtx, &hub.GitHubTokenRefreshConfig{
-							RefreshAt: ghRefreshAt,
-							TokenPath: tokenPath,
-							ChownUID:  targetUID,
-							ChownGID:  targetGID,
+							RefreshAt:      ghRefreshAt,
+							TokenPath:      tokenPath,
+							ChownUID:       targetUID,
+							ChownGID:       targetGID,
+							Syncer:         ghTokenSyncer,
+							GitconfigPath:  filepath.Join(agentHome, ".gitconfig"),
+							PaneStopper:    newHarnessPaneStopper(targetUID, targetGID),
+							ReportActivity: gitHubAuthActivityReporter(hubClient, statusHandler),
+							OnCutoff: func() error {
+								if shellIsolation {
+									return nil
+								}
+								return writeEnvFileErr(agentHome, targetUID, targetGID)
+							},
 							OnRefreshed: func(newToken string, newExpiry time.Time) {
 								log.Info("GitHub token refreshed, new expiry: %s", newExpiry.Format(time.RFC3339))
 								if !shellIsolation {
@@ -1886,6 +1911,35 @@ func RunInit(args []string, opts InitRunOptions) int {
 						})
 					}
 				}
+			} else if userTokenMode {
+				// Started without a token (GitHub not connected): idle until a
+				// heartbeat reports a newer generation.
+				var ghTokenRefreshCtx context.Context
+				ghTokenRefreshCtx, ghTokenRefreshCancel = context.WithCancel(context.Background())
+				ghTokenRefreshDone = hubClient.StartGitHubTokenRefresh(ghTokenRefreshCtx, &hub.GitHubTokenRefreshConfig{
+					WaitForKick:    true,
+					TokenPath:      tokenPath,
+					ChownUID:       targetUID,
+					ChownGID:       targetGID,
+					Syncer:         ghTokenSyncer,
+					GitconfigPath:  filepath.Join(agentHome, ".gitconfig"),
+					PaneStopper:    newHarnessPaneStopper(targetUID, targetGID),
+					ReportActivity: gitHubAuthActivityReporter(hubClient, statusHandler),
+					OnCutoff: func() error {
+						if shellIsolation {
+							return nil
+						}
+						return writeEnvFileErr(agentHome, targetUID, targetGID)
+					},
+					OnRefreshed: func(newToken string, newExpiry time.Time) {
+						if !shellIsolation {
+							writeEnvFile(agentHome, targetUID, targetGID)
+						}
+					},
+					OnError: func(err error) {
+						log.Error("GitHub token refresh failed: %v", err)
+					},
+				})
 			} else {
 				log.Debug("No GitHub token expiry set, skipping GitHub token refresh loop")
 			}
@@ -4248,12 +4302,20 @@ func gitCloneWorkspaceWithPolicy(uid, gid int, agentHome string, requirePrivileg
 		return fmt.Errorf("git checkout failed: %s", sanitizeGitOutput(string(out), token))
 	}
 
-	// Configure git identity
+	// Configure git identity. In user mode the launching user's identity goes
+	// in ~/.gitconfig (where token refresh keeps it current) and no repo-local
+	// identity is written, since that would override it.
 	gitConfigs := []struct {
 		key, value string
 	}{
 		{"user.name", fmt.Sprintf("Scion Agent (%s)", agentName)},
 		{"user.email", "agent@scion.dev"},
+	}
+	if id := userModeGitIdentity(); id != nil {
+		gitConfigs = nil
+		if err := hub.SyncGitIdentity(filepath.Join(agentHome, ".gitconfig"), id, uid, gid); err != nil {
+			log.Error("Failed to sync launch git identity: %v", err)
+		}
 	}
 	for _, cfg := range gitConfigs {
 		cfgCmd, err := newInitGitCommand("-C", workspacePath, "config", cfg.key, cfg.value)
@@ -4981,6 +5043,12 @@ var scionDirOwnerUID = func(fd int) (uint32, error) {
 // file is sourced by the agent's .bashrc so that tool-spawned shell processes
 // recover the full environment.
 func writeEnvFile(agentHome string, uid, gid int) {
+	_ = writeEnvFileErr(agentHome, uid, gid)
+}
+
+// writeEnvFileErr is writeEnvFile reporting whether the env file was written
+// (the directory chown is best effort and not an error).
+func writeEnvFileErr(agentHome string, uid, gid int) error {
 	scionDir := filepath.Join(agentHome, ".scion")
 	// EnsureDirNoFollow resolves and creates (if missing) .scion via
 	// mkdirat, and returns an already-open O_NOFOLLOW fd for it. Chowning
@@ -4993,7 +5061,7 @@ func writeEnvFile(agentHome string, uid, gid int) {
 	scionDirFile, err := dirfd.EnsureDirNoFollow(scionDir, 0755)
 	if err != nil {
 		log.Error("Failed to create .scion dir for env file: %v", err)
-		return
+		return fmt.Errorf("creating .scion dir for env file: %w", err)
 	}
 	defer func() { _ = scionDirFile.Close() }()
 
@@ -5021,7 +5089,7 @@ func writeEnvFile(agentHome string, uid, gid int) {
 	// symlink between an old-style write+rename and a path-based chown.
 	if err := hub.WriteFileNoFollowChown(envPath, content, 0644, uid, gid); err != nil {
 		log.Error("Failed to write scion-env file: %v", err)
-		return
+		return fmt.Errorf("writing scion-env file: %w", err)
 	}
 
 	// Test-only seam: lets a test simulate the workload swapping out
@@ -5059,6 +5127,7 @@ func writeEnvFile(agentHome string, uid, gid int) {
 	}
 
 	log.Debug("Wrote %d env vars to %s", len(lines)-1, envPath)
+	return nil
 }
 
 // cloneUserIDs returns the identity gitCloneWorkspace runs git as: uid/gid,
@@ -5571,4 +5640,14 @@ func maxDurationLimit(s string) (time.Duration, bool, error) {
 		return 0, false, err
 	}
 	return d, d > 0, nil
+}
+
+// userModeGitIdentity returns the launching user's git identity from the
+// environment the Hub sets for user-mode agents, or nil when absent.
+func userModeGitIdentity() *hub.GitHubGitIdentity {
+	name, email := os.Getenv("SCION_GITHUB_USER_NAME"), os.Getenv("SCION_GITHUB_USER_EMAIL")
+	if name == "" && email == "" {
+		return nil
+	}
+	return &hub.GitHubGitIdentity{Name: name, Email: email}
 }

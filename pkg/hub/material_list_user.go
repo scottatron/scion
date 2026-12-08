@@ -103,8 +103,7 @@ func (s *Server) agentListUserSecrets(
 		if !m.AllowProgeny || !eligible[m.ID] {
 			continue
 		}
-		if usesInstallationGitHubToken(facts.Agent) &&
-			isBlockedInstallationGitHubSecret(m.SecretType, m.Name, m.Target) {
+		if githubDoorsFor(facts.Agent).blocksSecret(m.SecretType, m.Name, m.Target) {
 			continue
 		}
 		live, kind, _, lerr := s.progenySourceLive(ctx, m)

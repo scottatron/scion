@@ -92,6 +92,7 @@ func TestActivityIsValid(t *testing.T) {
 		{ActivityOffline, true},
 		{ActivityCrashed, true},
 		{ActivityHarnessError, true},
+		{ActivityGitHubAuthRequired, true},
 		// Empty is valid (omitempty / non-running phase).
 		{"", true},
 		// Legacy values that should NOT be valid.
@@ -147,6 +148,7 @@ func TestActivityIsSticky(t *testing.T) {
 		{ActivityLimitsExceeded, true},
 		{ActivityCrashed, true},
 		{ActivityHarnessError, true},
+		{ActivityGitHubAuthRequired, true},
 		{ActivityWorking, false},
 		{ActivityThinking, false},
 		{ActivityExecuting, false},
@@ -631,7 +633,8 @@ func TestPhaseIsActivePhase(t *testing.T) {
 
 func TestActivityImpliesRunning(t *testing.T) {
 	implies := []Activity{ActivityWorking, ActivityThinking, ActivityExecuting,
-		ActivityWaitingForInput, ActivityBlocked, ActivityIdle, ActivityCompleted, ActivityHarnessError}
+		ActivityWaitingForInput, ActivityBlocked, ActivityIdle, ActivityCompleted, ActivityHarnessError,
+		ActivityGitHubAuthRequired}
 	for _, a := range implies {
 		if !a.ImpliesRunning() {
 			t.Errorf("Activity(%q).ImpliesRunning() = false, want true", a)
@@ -648,8 +651,8 @@ func TestActivityImpliesRunning(t *testing.T) {
 
 func TestActivitiesEnumeration(t *testing.T) {
 	activities := Activities()
-	if len(activities) != 13 {
-		t.Fatalf("Activities() returned %d items, want 13", len(activities))
+	if len(activities) != 14 {
+		t.Fatalf("Activities() returned %d items, want 14", len(activities))
 	}
 
 	// Verify all returned activities are valid.

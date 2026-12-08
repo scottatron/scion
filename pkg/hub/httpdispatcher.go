@@ -232,12 +232,20 @@ func (d *HTTPAgentDispatcher) githubMintProject(ctx context.Context, agent *stor
 // It looks up the runtime broker endpoint from the store and uses HTTPRuntimeBrokerClient
 // to make the actual API calls.
 type HTTPAgentDispatcher struct {
-	store             store.Store
-	client            RuntimeBrokerClient
-	tokenGenerator    AgentTokenGenerator
-	secretBackend     secret.SecretBackend
-	authzService      *AuthzService        // Optional authz service for progeny secret verification
-	githubAppMinter   GitHubAppTokenMinter // Optional GitHub App token minter
+	store           store.Store
+	client          RuntimeBrokerClient
+	tokenGenerator  AgentTokenGenerator
+	secretBackend   secret.SecretBackend
+	authzService    *AuthzService        // Optional authz service for progeny secret verification
+	githubAppMinter GitHubAppTokenMinter // Optional GitHub App token minter
+	// userGitHubTokens resolves a fresh per-user ghu_ token for agents with
+	// GitHubTokenPreference "user" (Server.EnsureFreshUserGitHubToken); nil
+	// fails such dispatches closed.
+	userGitHubTokens func(ctx context.Context, userID string) (*UserGitHubToken, error)
+	// githubAppAPIBase returns the normalized API base of the GitHub instance
+	// the installation targets; user-mode delivery requires the grant's
+	// issuer to equal it, and nil fails delivery closed.
+	githubAppAPIBase  func() string
 	hubEndpoint       string               // Hub endpoint URL for agents to call back
 	agentEndpoint     string               // Optional override of hubEndpoint for SCION_HUB_ENDPOINT only
 	hubName           string               // Hub display name for agent log labeling
@@ -1053,7 +1061,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	}
 	req.Persistence = dispatchPersistence(agent)
 	req.HomeFiles = createHomeFilesFromContext(ctx)
-	req.GitHubTokenInstallationOnly = usesInstallationGitHubToken(agent)
+	req.GitHubTokenInstallationOnly = usesClosedGitHubTokenDoors(agent)
 
 	// Propagate attach mode from applied config
 	if agent.AppliedConfig != nil {
@@ -1097,7 +1105,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	if d.tokenGenerator != nil {
 		grant, err := authorizeAgentTokenAt(ctx, d.tokenGenerator, d.store, agent, mintSiteCreate)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", callerName, err)
+			return nil, fmt.Errorf("%s: %w (%w)", callerName, err, errStartRequestNotSent)
 		}
 		req.tokenGrant = grant
 		d.recordDroppedScopeWarnings(ctx, agent, grant)
@@ -1134,7 +1142,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 		workspace := effectiveDispatchWorkspace(agent.AppliedConfig.Workspace, projectInfo.projectPath)
 		wsSpec := workspaceSpecFor(agent, projectInfo)
 		if err := checkDispatchCloneURLs(wsSpec); err != nil {
-			return nil, fmt.Errorf("%s: %w", callerName, err)
+			return nil, fmt.Errorf("%s: %w (%w)", callerName, err, errStartRequestNotSent)
 		}
 		var remoteGCPIdentity *RemoteGCPIdentityConfig
 		if gcpID := agent.AppliedConfig.GCPIdentity; gcpID != nil {
@@ -1411,7 +1419,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 		// Without this, NoAuth blanket-suppresses all secrets including
 		// GITHUB_TOKEN, causing git clone failures (#1165).
 		// Defense in depth: deliverGitHubToken also strips non-installation GitHub tokens downstream.
-		if !usesInstallationGitHubToken(agent) && agent.ProjectID != "" && d.secretBackend != nil {
+		if !usesClosedGitHubTokenDoors(agent) && agent.ProjectID != "" && d.secretBackend != nil {
 			var tok noAuthGitToken
 			if d.authzService != nil {
 				// Use the same metadata-first selection route as start/restart
@@ -1510,7 +1518,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	// installation token (GitHubTokenPreference == "installation") or keep the
 	// default user-preferred precedence.
 	// Defense in depth: the noAuth fetch above is already skipped for installation-only agents.
-	if usesInstallationGitHubToken(agent) {
+	if usesClosedGitHubTokenDoors(agent) {
 		req.noAuthProjectToken = ""
 	}
 	injReq := CredentialInjectionRequest{
@@ -1523,6 +1531,9 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 		InlineConfig:          req.InlineConfig,
 	}
 	injRes := d.runCredentialInjectors(ctx, &injReq)
+	if err := injRes.Err(); err != nil {
+		return nil, fmt.Errorf("%s: %w (%w)", callerName, err, errStartRequestNotSent)
+	}
 	req.ResolvedEnv = injReq.ResolvedEnv
 	req.EnvClassifications = injReq.EnvClassifications
 	req.ResolvedSecrets = injReq.ResolvedSecrets
@@ -1542,7 +1553,7 @@ func (d *HTTPAgentDispatcher) buildCreateRequestFor(ctx context.Context, agent *
 	if req.Config != nil {
 		gitSSH, err := d.resolveDispatchGitSSH(ctx, agent, projectInfo.gitRemote, req.Config.GitClone, req.Config.SharedWorkspaceClone)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", callerName, err)
+			return nil, fmt.Errorf("%s: %w (%w)", callerName, err, errStartRequestNotSent)
 		}
 		if gitSSH != nil {
 			req.GitSSH = gitSSH
@@ -3156,9 +3167,9 @@ func (d *HTTPAgentDispatcher) finalizeEnv(ctx context.Context, agent *store.Agen
 	if req.ResolvedEnv == nil {
 		req.ResolvedEnv = map[string]string{}
 	}
-	installationOnly := usesInstallationGitHubToken(agent)
+	doors := githubDoorsFor(agent)
 	for k, v := range env {
-		if installationOnly && isBlockedInstallationGitHubEnvKey(k) {
+		if doors.blocksEnvKey(k) {
 			continue
 		}
 		req.ResolvedEnv[k] = v
@@ -3764,9 +3775,9 @@ func (d *HTTPAgentDispatcher) resolveAsNeededForKeys(
 	delete(keySet, agentTZEnvKey)
 	// When the agent requires installation-only GitHub tokens, never satisfy
 	// as_needed requests for GITHUB_TOKEN or GH_* aliases from stored PATs.
-	if usesInstallationGitHubToken(agent) {
+	if doors := githubDoorsFor(agent); doors.closed() {
 		for k := range keySet {
-			if isBlockedInstallationGitHubEnvKey(k) {
+			if doors.blocksEnvKey(k) {
 				delete(keySet, k)
 			}
 		}
@@ -3907,9 +3918,9 @@ func (d *HTTPAgentDispatcher) resolveAsNeededForKeys(
 	}
 
 	delete(result, agentTZEnvKey)
-	if usesInstallationGitHubToken(agent) {
+	if doors := githubDoorsFor(agent); doors.closed() {
 		for k := range result {
-			if isBlockedInstallationGitHubEnvKey(k) {
+			if doors.blocksEnvKey(k) {
 				delete(result, k)
 			}
 		}
@@ -4104,7 +4115,7 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	var gitToken noAuthGitToken
 	if noAuth {
 		// Defense in depth: deliverGitHubToken also strips non-installation GitHub tokens downstream.
-		if !usesInstallationGitHubToken(agent) {
+		if !usesClosedGitHubTokenDoors(agent) {
 			gitToken = pickNoAuthGitTokenFrom(resolvedSecrets)
 			applyNoAuthGitToken(resolvedEnv, &envClassifications, gitToken)
 		}
@@ -4195,7 +4206,7 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	}
 	wsSpec := workspaceSpecFor(agent, projectInfo)
 	if err := checkDispatchCloneURLs(wsSpec); err != nil {
-		return startEnvResult{}, fmt.Errorf("%s: %w", caller, err)
+		return startEnvResult{}, fmt.Errorf("%s: %w (%w)", caller, err, errStartRequestNotSent)
 	}
 	switch resolvedMode {
 	case store.SharingModeClonePerAgent, store.SharingModeWorktreePerAgent:
@@ -4236,7 +4247,7 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 	if d.tokenGenerator != nil {
 		grant, err := authorizeAgentTokenAt(ctx, d.tokenGenerator, d.store, agent, site)
 		if err != nil {
-			return startEnvResult{}, fmt.Errorf("%s: %w", caller, err)
+			return startEnvResult{}, fmt.Errorf("%s: %w (%w)", caller, err, errStartRequestNotSent)
 		}
 		tokenGrant = grant
 		d.recordDroppedScopeWarnings(ctx, agent, grant)
@@ -4276,12 +4287,15 @@ func (d *HTTPAgentDispatcher) buildStartEnv(ctx context.Context, agent *store.Ag
 		ResolvedSecrets:    resolvedSecrets,
 	}
 	injRes := d.runCredentialInjectors(ctx, &injReq)
+	if err := injRes.Err(); err != nil {
+		return startEnvResult{}, fmt.Errorf("%s: %w (%w)", caller, err, errStartRequestNotSent)
+	}
 	resolvedEnv = injReq.ResolvedEnv
 	envClassifications = injReq.EnvClassifications
 	resolvedSecrets = injReq.ResolvedSecrets
 	projectToken := gitToken.projectBound()
 	// Defense in depth: the noAuth fetch above is already skipped for installation-only agents.
-	if usesInstallationGitHubToken(agent) {
+	if usesClosedGitHubTokenDoors(agent) {
 		projectToken = ""
 	}
 	// A personal git token goes only to a recorded remote on the GitHub
@@ -4651,7 +4665,7 @@ func (d *HTTPAgentDispatcher) dispatchAgentStart(ctx context.Context, agent *sto
 		NoAuth:                      launchesWithoutCredentials(agent),
 		PriorStatus:                 priorStatus,
 		WakeForMessage:              opts.WakeForMessage,
-		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),
+		GitHubTokenInstallationOnly: usesClosedGitHubTokenDoors(agent),
 		GitSSH:                      startEnv.gitSSH,
 	}
 	extras.TemplateID, extras.TemplateHash = dispatchTemplateIdentity(agent)
@@ -4985,7 +4999,7 @@ func (d *HTTPAgentDispatcher) DispatchAgentRestart(ctx context.Context, agent *s
 		PreviousProjectIDs:          d.previousProjectIDs(ctx, projectInfo),
 		NoAuth:                      launchesWithoutCredentials(agent),
 		PriorStatus:                 priorStatus,
-		GitHubTokenInstallationOnly: usesInstallationGitHubToken(agent),
+		GitHubTokenInstallationOnly: usesClosedGitHubTokenDoors(agent),
 		GitSSH:                      startEnv.gitSSH,
 	}
 	extras.TemplateID, extras.TemplateHash = dispatchTemplateIdentity(agent)

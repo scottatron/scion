@@ -457,3 +457,57 @@ func TestInit_ReconcileRemovesStaleUseHttpPath(t *testing.T) {
 		t.Fatalf("useHttpPath after removal = %q, want empty", got)
 	}
 }
+
+func TestCredentialHelper_OnDemandRefreshWritesOnlyInstallationTokens(t *testing.T) {
+	for _, tc := range []struct {
+		tokenType string
+		wantFiles bool
+	}{
+		{"user", false},
+		{"installation", true},
+	} {
+		t.Run(tc.tokenType, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(`{"token":"tok_refreshed","expires_at":"` +
+					time.Now().Add(time.Hour).UTC().Format(time.RFC3339) + `","token_type":"` + tc.tokenType + `"}`))
+			}))
+			defer srv.Close()
+
+			dir := t.TempDir()
+			tokenPath := filepath.Join(dir, "github-token")
+			setupCredentialHelperEnv(t, srv.URL, tokenPath, "https://github.com/acme/app.git", "")
+
+			var out bytes.Buffer
+			runCredentialHelperIO(strings.NewReader("protocol=https\nhost=github.com\n\n"), &out)
+			if want := "username=oauth2\npassword=tok_refreshed\n"; out.String() != want {
+				t.Fatalf("stdout = %q, want %q", out.String(), want)
+			}
+			if got := len(listDirEntries(t, dir)) > 0; got != tc.wantFiles {
+				t.Fatalf("files written = %v, want %v (%v)", got, tc.wantFiles, listDirEntries(t, dir))
+			}
+		})
+	}
+}
+
+func TestCredentialHelper_CutoffDoesNotFallBackToEnvToken(t *testing.T) {
+	for _, code := range []string{"github_auth_disconnected", "github_reauth_required"} {
+		t.Run(code, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = w.Write([]byte(`{"error":{"code":"` + code + `","message":"cut off"}}`))
+			}))
+			defer srv.Close()
+
+			tokenPath := filepath.Join(t.TempDir(), "github-token")
+			setupCredentialHelperEnv(t, srv.URL, tokenPath, "https://github.com/acme/app.git", "")
+			t.Setenv("GITHUB_TOKEN", "ghu_launch_time")
+
+			var out bytes.Buffer
+			runCredentialHelperIO(strings.NewReader("protocol=https\nhost=github.com\n\n"), &out)
+			if out.Len() != 0 {
+				t.Fatalf("stdout = %q, want no credentials after cutoff", out.String())
+			}
+		})
+	}
+}

@@ -5594,16 +5594,20 @@ func init() {
 	usergithuboauthDescGeneration := usergithuboauthFields[4].Descriptor()
 	// usergithuboauth.DefaultGeneration holds the default value on creation for the generation field.
 	usergithuboauth.DefaultGeneration = usergithuboauthDescGeneration.Default.(int64)
+	// usergithuboauthDescIssuerAPIBase is the schema descriptor for issuer_api_base field.
+	usergithuboauthDescIssuerAPIBase := usergithuboauthFields[9].Descriptor()
+	// usergithuboauth.DefaultIssuerAPIBase holds the default value on creation for the issuer_api_base field.
+	usergithuboauth.DefaultIssuerAPIBase = usergithuboauthDescIssuerAPIBase.Default.(string)
 	// usergithuboauthDescStatusChangedAt is the schema descriptor for status_changed_at field.
-	usergithuboauthDescStatusChangedAt := usergithuboauthFields[16].Descriptor()
+	usergithuboauthDescStatusChangedAt := usergithuboauthFields[17].Descriptor()
 	// usergithuboauth.DefaultStatusChangedAt holds the default value on creation for the status_changed_at field.
 	usergithuboauth.DefaultStatusChangedAt = usergithuboauthDescStatusChangedAt.Default.(func() time.Time)
 	// usergithuboauthDescCreatedAt is the schema descriptor for created_at field.
-	usergithuboauthDescCreatedAt := usergithuboauthFields[17].Descriptor()
+	usergithuboauthDescCreatedAt := usergithuboauthFields[18].Descriptor()
 	// usergithuboauth.DefaultCreatedAt holds the default value on creation for the created_at field.
 	usergithuboauth.DefaultCreatedAt = usergithuboauthDescCreatedAt.Default.(func() time.Time)
 	// usergithuboauthDescUpdatedAt is the schema descriptor for updated_at field.
-	usergithuboauthDescUpdatedAt := usergithuboauthFields[18].Descriptor()
+	usergithuboauthDescUpdatedAt := usergithuboauthFields[19].Descriptor()
 	// usergithuboauth.DefaultUpdatedAt holds the default value on creation for the updated_at field.
 	usergithuboauth.DefaultUpdatedAt = usergithuboauthDescUpdatedAt.Default.(func() time.Time)
 	// usergithuboauth.UpdateDefaultUpdatedAt holds the default value on update for the updated_at field.

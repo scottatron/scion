@@ -75,9 +75,10 @@ type AgentPendingConfig struct {
 	// it, so a response path that forgets ResponseView fails closed.
 	// Persistence bypasses MarshalJSON (see MarshalPendingConfigForStorage).
 	envResponseVisible bool
-	// githubTokenInstallationOnly widens MarshalJSON's config.env redaction
-	// from GITHUB_TOKEN to api.IsBlockedInstallationGitHubEnvKey when set.
-	githubTokenInstallationOnly bool
+	// githubTokenPolicy is the agent's GitHubTokenPreference; it widens
+	// MarshalJSON's config.env redaction beyond GITHUB_TOKEN (see
+	// isRedactedResponseEnvKey).
+	githubTokenPolicy string
 }
 
 // IsEmpty reports whether p holds no pending edit.
@@ -113,20 +114,21 @@ func (p *AgentPendingConfig) Clone() *AgentPendingConfig {
 // telemetry cloud-export headers are left out; with it, GITHUB_TOKEN is
 // still never returned.
 func (p *AgentPendingConfig) ResponseView(canAttach bool) *AgentPendingConfig {
-	return p.ResponseViewForGitHubPolicy(canAttach, false)
+	return p.ResponseViewForGitHubPolicy(canAttach, "")
 }
 
 // ResponseViewForGitHubPolicy is ResponseView with the agent's
-// installation-only GitHub token policy applied: when installationOnly is
-// true, all api.IsBlockedInstallationGitHubEnvKey keys are stripped from
-// config.env; otherwise only GITHUB_TOKEN is stripped.
-func (p *AgentPendingConfig) ResponseViewForGitHubPolicy(canAttach, installationOnly bool) *AgentPendingConfig {
+// GitHub token preference applied: "installation" strips all
+// api.IsBlockedInstallationGitHubEnvKey keys from config.env, "user" strips
+// the wider api.IsBlockedGitHubUserOAuthEnvKey set; otherwise only
+// GITHUB_TOKEN is stripped.
+func (p *AgentPendingConfig) ResponseViewForGitHubPolicy(canAttach bool, githubTokenPref string) *AgentPendingConfig {
 	if p == nil {
 		return nil
 	}
 	view := p.Clone()
 	view.envResponseVisible = canAttach
-	view.githubTokenInstallationOnly = installationOnly
+	view.githubTokenPolicy = githubTokenPref
 	return view
 }
 
@@ -139,7 +141,7 @@ func (p AgentPendingConfig) MarshalJSON() ([]byte, error) {
 	out := alias(p)
 	out.KeySavers = nil
 	out.LimitsFormat = 0
-	out.Config = redactPendingConfigForResponse(p.Config, p.envResponseVisible, p.githubTokenInstallationOnly)
+	out.Config = redactPendingConfigForResponse(p.Config, p.envResponseVisible, p.githubTokenPolicy)
 	return json.Marshal(out)
 }
 
@@ -216,7 +218,7 @@ func UnmarshalPendingConfigFromStorage(raw string) (*AgentPendingConfig, error) 
 // escape redaction. A value that is not the expected JSON shape is dropped
 // when it could hold a redacted value, so a malformed stored value fails
 // closed.
-func redactPendingConfigForResponse(cfg map[string]json.RawMessage, canAttach, installationOnly bool) map[string]json.RawMessage {
+func redactPendingConfigForResponse(cfg map[string]json.RawMessage, canAttach bool, githubTokenPref string) map[string]json.RawMessage {
 	if cfg == nil {
 		return nil
 	}
@@ -237,7 +239,7 @@ func redactPendingConfigForResponse(cfg map[string]json.RawMessage, canAttach, i
 				continue
 			}
 			for ek := range env {
-				if isRedactedResponseEnvKey(ek, installationOnly) {
+				if isRedactedResponseEnvKey(ek, githubTokenPref) {
 					delete(env, ek)
 				}
 			}

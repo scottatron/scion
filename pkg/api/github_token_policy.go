@@ -50,6 +50,25 @@ func IsGitHubTokenEnvKey(key string) bool {
 	}
 }
 
+// IsBlockedGitHubUserOAuthEnvKey is the wider key set closed for agents whose
+// GitHubTokenPreference is "user" (per-user OAuth delivery): every installation
+// key plus COPILOT_GITHUB_TOKEN, GitHub OAuth client secrets and the reserved
+// github_oauth.* namespace. Installation agents keep the narrower set so a
+// stored COPILOT_GITHUB_TOKEN still works for them.
+func IsBlockedGitHubUserOAuthEnvKey(key string) bool {
+	if IsBlockedInstallationGitHubEnvKey(key) {
+		return true
+	}
+	switch key {
+	case "COPILOT_GITHUB_TOKEN",
+		"SCION_GITHUB_APP_CLIENT_SECRET",
+		"GITHUB_APP_CLIENT_SECRET",
+		"GITHUB_CLIENT_SECRET":
+		return true
+	}
+	return strings.HasPrefix(key, "github_oauth.")
+}
+
 // IsBlockedInstallationGitHubEnvKey reports whether key must never be
 // delivered from user/project/config/host storage when an agent's
 // GitHubTokenPreference is "installation", and must always be stripped from

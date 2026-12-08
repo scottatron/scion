@@ -2926,6 +2926,9 @@ func (s *AgentStore) UpdateAgentStatus(ctx context.Context, id string, su store.
 		upd.SetMessage(su.Message)
 	} else if su.ClearMessageIf != "" && current.Message == su.ClearMessageIf {
 		upd.SetMessage("")
+	} else if current.Message == state.GitHubAuthRequiredMessage &&
+		activityProvided && su.Activity != string(state.ActivityGitHubAuthRequired) {
+		upd.SetMessage("")
 	} else if current.Message == state.StalledNoHookActivityHint &&
 		((activityProvided && su.Activity != string(state.ActivityStalled)) ||
 			unstalled ||
@@ -4106,7 +4109,9 @@ func (s *AgentStore) setAgentNativeCloudRunOnce(ctx context.Context, uid uuid.UU
 // harness_error is excluded too: the harness already reported why it is not
 // making progress, and that reason must not be replaced by a stall. It is
 // not in staleOfflineExcluded: when heartbeats stop, offline is the truth.
-var stalledExcluded = []string{"completed", "limits_exceeded", "blocked", "idle", "stalled", "offline", "waiting_for_input", string(state.ActivityHarnessError)}
+// github_auth_required is a deliberate wait for a GitHub reconnect; a stall
+// would hide it and could auto-suspend the agent before it sees the reconnect.
+var stalledExcluded = []string{"completed", "limits_exceeded", "blocked", "idle", "stalled", "offline", "waiting_for_input", string(state.ActivityHarnessError), string(state.ActivityGitHubAuthRequired)}
 
 // MarkStalledAgents marks running agents whose last activity event predates
 // the applicable cutoff (cutoffs.Thinking for activity "thinking",

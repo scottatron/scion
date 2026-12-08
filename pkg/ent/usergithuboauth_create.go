@@ -129,6 +129,20 @@ func (_c *UserGitHubOAuthCreate) SetNillableNoreplyEmail(v *string) *UserGitHubO
 	return _c
 }
 
+// SetIssuerAPIBase sets the "issuer_api_base" field.
+func (_c *UserGitHubOAuthCreate) SetIssuerAPIBase(v string) *UserGitHubOAuthCreate {
+	_c.mutation.SetIssuerAPIBase(v)
+	return _c
+}
+
+// SetNillableIssuerAPIBase sets the "issuer_api_base" field if the given value is not nil.
+func (_c *UserGitHubOAuthCreate) SetNillableIssuerAPIBase(v *string) *UserGitHubOAuthCreate {
+	if v != nil {
+		_c.SetIssuerAPIBase(*v)
+	}
+	return _c
+}
+
 // SetAccessTokenEnc sets the "access_token_enc" field.
 func (_c *UserGitHubOAuthCreate) SetAccessTokenEnc(v string) *UserGitHubOAuthCreate {
 	_c.mutation.SetAccessTokenEnc(v)
@@ -331,6 +345,10 @@ func (_c *UserGitHubOAuthCreate) defaults() {
 		v := usergithuboauth.DefaultGeneration
 		_c.mutation.SetGeneration(v)
 	}
+	if _, ok := _c.mutation.IssuerAPIBase(); !ok {
+		v := usergithuboauth.DefaultIssuerAPIBase
+		_c.mutation.SetIssuerAPIBase(v)
+	}
 	if _, ok := _c.mutation.StatusChangedAt(); !ok {
 		v := usergithuboauth.DefaultStatusChangedAt()
 		_c.mutation.SetStatusChangedAt(v)
@@ -364,6 +382,9 @@ func (_c *UserGitHubOAuthCreate) check() error {
 	}
 	if _, ok := _c.mutation.Generation(); !ok {
 		return &ValidationError{Name: "generation", err: errors.New(`ent: missing required field "UserGitHubOAuth.generation"`)}
+	}
+	if _, ok := _c.mutation.IssuerAPIBase(); !ok {
+		return &ValidationError{Name: "issuer_api_base", err: errors.New(`ent: missing required field "UserGitHubOAuth.issuer_api_base"`)}
 	}
 	if _, ok := _c.mutation.StatusChangedAt(); !ok {
 		return &ValidationError{Name: "status_changed_at", err: errors.New(`ent: missing required field "UserGitHubOAuth.status_changed_at"`)}
@@ -440,6 +461,10 @@ func (_c *UserGitHubOAuthCreate) createSpec() (*UserGitHubOAuth, *sqlgraph.Creat
 	if value, ok := _c.mutation.NoreplyEmail(); ok {
 		_spec.SetField(usergithuboauth.FieldNoreplyEmail, field.TypeString, value)
 		_node.NoreplyEmail = &value
+	}
+	if value, ok := _c.mutation.IssuerAPIBase(); ok {
+		_spec.SetField(usergithuboauth.FieldIssuerAPIBase, field.TypeString, value)
+		_node.IssuerAPIBase = value
 	}
 	if value, ok := _c.mutation.AccessTokenEnc(); ok {
 		_spec.SetField(usergithuboauth.FieldAccessTokenEnc, field.TypeString, value)
@@ -673,6 +698,18 @@ func (u *UserGitHubOAuthUpsert) UpdateNoreplyEmail() *UserGitHubOAuthUpsert {
 // ClearNoreplyEmail clears the value of the "noreply_email" field.
 func (u *UserGitHubOAuthUpsert) ClearNoreplyEmail() *UserGitHubOAuthUpsert {
 	u.SetNull(usergithuboauth.FieldNoreplyEmail)
+	return u
+}
+
+// SetIssuerAPIBase sets the "issuer_api_base" field.
+func (u *UserGitHubOAuthUpsert) SetIssuerAPIBase(v string) *UserGitHubOAuthUpsert {
+	u.Set(usergithuboauth.FieldIssuerAPIBase, v)
+	return u
+}
+
+// UpdateIssuerAPIBase sets the "issuer_api_base" field to the value that was provided on create.
+func (u *UserGitHubOAuthUpsert) UpdateIssuerAPIBase() *UserGitHubOAuthUpsert {
+	u.SetExcluded(usergithuboauth.FieldIssuerAPIBase)
 	return u
 }
 
@@ -1024,6 +1061,20 @@ func (u *UserGitHubOAuthUpsertOne) UpdateNoreplyEmail() *UserGitHubOAuthUpsertOn
 func (u *UserGitHubOAuthUpsertOne) ClearNoreplyEmail() *UserGitHubOAuthUpsertOne {
 	return u.Update(func(s *UserGitHubOAuthUpsert) {
 		s.ClearNoreplyEmail()
+	})
+}
+
+// SetIssuerAPIBase sets the "issuer_api_base" field.
+func (u *UserGitHubOAuthUpsertOne) SetIssuerAPIBase(v string) *UserGitHubOAuthUpsertOne {
+	return u.Update(func(s *UserGitHubOAuthUpsert) {
+		s.SetIssuerAPIBase(v)
+	})
+}
+
+// UpdateIssuerAPIBase sets the "issuer_api_base" field to the value that was provided on create.
+func (u *UserGitHubOAuthUpsertOne) UpdateIssuerAPIBase() *UserGitHubOAuthUpsertOne {
+	return u.Update(func(s *UserGitHubOAuthUpsert) {
+		s.UpdateIssuerAPIBase()
 	})
 }
 
@@ -1567,6 +1618,20 @@ func (u *UserGitHubOAuthUpsertBulk) UpdateNoreplyEmail() *UserGitHubOAuthUpsertB
 func (u *UserGitHubOAuthUpsertBulk) ClearNoreplyEmail() *UserGitHubOAuthUpsertBulk {
 	return u.Update(func(s *UserGitHubOAuthUpsert) {
 		s.ClearNoreplyEmail()
+	})
+}
+
+// SetIssuerAPIBase sets the "issuer_api_base" field.
+func (u *UserGitHubOAuthUpsertBulk) SetIssuerAPIBase(v string) *UserGitHubOAuthUpsertBulk {
+	return u.Update(func(s *UserGitHubOAuthUpsert) {
+		s.SetIssuerAPIBase(v)
+	})
+}
+
+// UpdateIssuerAPIBase sets the "issuer_api_base" field to the value that was provided on create.
+func (u *UserGitHubOAuthUpsertBulk) UpdateIssuerAPIBase() *UserGitHubOAuthUpsertBulk {
+	return u.Update(func(s *UserGitHubOAuthUpsert) {
+		s.UpdateIssuerAPIBase()
 	})
 }
 
