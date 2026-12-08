@@ -320,6 +320,66 @@ func TestSyncer_CutoffKeyedToRequestGeneration(t *testing.T) {
 	assert.False(t, s.stale())
 }
 
+type failOnceGitHubRotator struct {
+	calls         atomic.Int32
+	secondStarted chan struct{}
+	releaseSecond chan struct{}
+}
+
+func (r *failOnceGitHubRotator) RotateGitHubToken(context.Context) error {
+	if r.calls.Add(1) == 1 {
+		return fmt.Errorf("transient tmux failure")
+	}
+	close(r.secondStarted)
+	<-r.releaseSecond
+	return nil
+}
+
+func TestGitHubSync_RotationFailureRetriesWithoutCommittingOrClearingDisconnected(t *testing.T) {
+	oldBase, oldMax := githubRefreshBackoffBase.Load(), githubRefreshBackoffMax.Load()
+	githubRefreshBackoffBase.Store(int64(100 * time.Millisecond))
+	githubRefreshBackoffMax.Store(int64(100 * time.Millisecond))
+	defer func() { githubRefreshBackoffBase.Store(oldBase); githubRefreshBackoffMax.Store(oldMax) }()
+
+	t.Setenv(EnvGitHubTokenGeneration, "1")
+	f := newFakeGitHubHub(t, 1)
+	f.set(2, "disconnected")
+	c := NewClientWithConfig(f.srv.URL, "hub-token", "agent-1")
+	syn := NewGitHubTokenSyncer()
+	rot := &failOnceGitHubRotator{secondStarted: make(chan struct{}), releaseSecond: make(chan struct{})}
+	act := &activityLog{}
+	workDir, err := os.MkdirTemp(".", ".github-token-sync-test-")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(workDir) })
+	ctx, cancel := context.WithCancel(context.Background())
+	done := c.StartGitHubTokenRefresh(ctx, &GitHubTokenRefreshConfig{
+		WaitForKick: true, Syncer: syn, TokenPath: filepath.Join(workDir, "token"), Rotator: rot,
+		ReportActivity: act.report,
+	})
+	defer func() { cancel(); <-done }()
+	syn.ObserveGeneration(2)
+	require.Eventually(t, func() bool {
+		return strings.Contains(strings.Join(act.snapshot(), "|"), string(state.ActivityGitHubAuthRequired))
+	}, 3*time.Second, 10*time.Millisecond)
+
+	f.set(3, "ok")
+	syn.ObserveGeneration(3)
+	require.Eventually(t, func() bool { return rot.calls.Load() == 1 }, 3*time.Second, 10*time.Millisecond)
+	assert.EqualValues(t, 1, syn.LocalGeneration(), "failed rotation must not commit the refreshed generation")
+	assert.Contains(t, strings.Join(act.snapshot(), "|"), string(state.ActivityGitHubAuthRequired), "disconnected activity must remain until rotation succeeds")
+
+	select {
+	case <-rot.secondStarted:
+	case <-time.After(3 * time.Second):
+		t.Fatal("rotation was not retried")
+	}
+	assert.EqualValues(t, 1, syn.LocalGeneration(), "generation must remain uncommitted while retry rotation is in flight")
+	assert.Contains(t, strings.Join(act.snapshot(), "|"), string(state.ActivityGitHubAuthRequired), "activity cleared before retry succeeded")
+	close(rot.releaseSecond)
+	require.Eventually(t, func() bool { return syn.LocalGeneration() == 3 && act.snapshot()[len(act.snapshot())-1] == "|" }, 3*time.Second, 10*time.Millisecond)
+	assert.EqualValues(t, 2, rot.calls.Load())
+}
+
 type failStopper struct{ n int32 }
 
 func (f *failStopper) StopHarnessPane(context.Context) error {

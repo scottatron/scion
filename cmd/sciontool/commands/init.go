@@ -499,6 +499,10 @@ func RunInit(args []string, opts InitRunOptions) int {
 		log.Info("nfs shared-dir groups granted: umask %04o (was %04o)", current, previous)
 	}
 
+	// Preserve the runtime's original argv for token-refresh respawns; later
+	// startup banners mutate the tmux shell command and are presentation-only.
+	rawChildArgs := append([]string(nil), childArgs...)
+
 	// Set up scion user UID/GID to match host user
 	targetUID, targetGID, rootless := runSetupHostUser(opts.RequirePrivilegeDrop)
 	log.Info("setupHostUser result: targetUID=%d, targetGID=%d, rootless=%v (now euid=%d, egid=%d)", targetUID, targetGID, rootless, os.Geteuid(), os.Getegid())
@@ -1172,6 +1176,19 @@ func RunInit(args []string, opts InitRunOptions) int {
 		return 1
 	}
 
+	// Provisioners run under minimalEnv, which intentionally removes
+	// GITHUB_TOKEN. Stage the initial token first so hooks can use the
+	// credential helper without receiving the token in their environment.
+	_, userTokenMode := os.LookupEnv(hub.EnvGitHubTokenGeneration)
+	initialGitHubToken := os.Getenv("GITHUB_TOKEN")
+	if (hub.IsGitHubAppEnabled() || userTokenMode) && initialGitHubToken != "" {
+		if err := hub.WriteGitHubTokenFile(hub.GitHubTokenPath(), initialGitHubToken, targetUID, targetGID); err != nil {
+			log.Error("Failed to stage initial GitHub token before pre-start hooks: %v", err)
+		} else {
+			log.Info("Staged initial GitHub token before pre-start hooks")
+		}
+	}
+
 	// Run pre-start hooks (after setup, before child process)
 	log.Info("Running pre-start hooks...")
 	preStartStart := time.Now()
@@ -1824,7 +1841,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 		_, userTokenMode := os.LookupEnv(hub.EnvGitHubTokenGeneration)
 		if (hub.IsGitHubAppEnabled() || userTokenMode) && hubClient != nil && hubClient.IsConfigured() {
 			tokenPath := hub.GitHubTokenPath()
-			resumeCmd := harnessResumeCommand(agentHome)
+			resumeCmd := harnessResumeCommand(agentHome, rawChildArgs)
 			rotator := newHarnessRotator(targetUID, targetGID, resumeCmd, func() bool {
 				activity := statusHandler.CurrentActivity()
 				return activity == state.ActivityIdle || activity == state.ActivityWaitingForInput || activity == state.ActivityGitHubAuthRequired

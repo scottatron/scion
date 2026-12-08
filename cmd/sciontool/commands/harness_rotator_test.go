@@ -24,6 +24,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	state "github.com/GoogleCloudPlatform/scion/pkg/agent/state"
 )
 
 func TestHarnessRotator(t *testing.T) {
@@ -110,23 +112,29 @@ func TestHarnessRotator(t *testing.T) {
 func TestHarnessResumeCommandFromConfig(t *testing.T) {
 	home := t.TempDir()
 	configPath := filepath.Join(home, ".scion", "harness", "config.yaml")
-	if got := harnessResumeCommand(home); got != "" {
+	if got := harnessResumeCommand(home, nil); got != "" {
 		t.Fatalf("missing config: got %q, want empty", got)
 	}
 	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(configPath, []byte("command:\n  base: [copilot, --allow-all]\n  resume_flag: --continue\n"), 0o600); err != nil {
+	if err := os.WriteFile(configPath, []byte("command:\n  base: [copilot, --allow-all]\n  resume_flag: --continue\n  task_flag: -i\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	want := "'copilot' '--allow-all' '--continue'"
-	if got := harnessResumeCommand(home); got != want {
-		t.Fatalf("got %q, want %q", got, want)
+	wantPrefix := "sh -c "
+	got := harnessResumeCommand(home, nil)
+	decodedWords, ok := parseShellWords(strings.TrimPrefix(got, "sh -c "))
+	decoded := ""
+	if ok && len(decodedWords) == 1 {
+		decoded = decodedWords[0]
+	}
+	if !ok || len(decodedWords) != 1 || !strings.HasPrefix(got, wantPrefix) || !strings.Contains(decoded, state.HarnessTailFile) || !strings.Contains(decoded, state.HarnessExitCodeFile) || !strings.Contains(decoded, "'copilot' '--allow-all' '--continue'") {
+		t.Fatalf("fallback command missing config argv or recording wrapper: %q", got)
 	}
 	if err := os.WriteFile(configPath, []byte("command:\n  base: [copilot]\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := harnessResumeCommand(home); got != "" {
+	if got := harnessResumeCommand(home, nil); got != "" {
 		t.Fatalf("missing resume_flag: got %q, want empty", got)
 	}
 }
@@ -144,5 +152,69 @@ func TestBuildHarnessResumeCommand(t *testing.T) {
 	got = buildHarnessResumeCommand([]string{"agent", "a'b"}, "", "")
 	if got != "'agent' 'a'\\''b'" {
 		t.Fatalf("argument was not shell quoted: %q", got)
+	}
+}
+
+func TestHarnessResumeCommandPreservesEffectiveLaunchArgs(t *testing.T) {
+	home := t.TempDir()
+	configPath := filepath.Join(home, ".scion", "harness", "config.yaml")
+	requireDir := filepath.Dir(configPath)
+	if err := os.MkdirAll(requireDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte("command:\n  base: [copilot]\n  task_flag: -i\n  resume_flag: --continue\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	launch := "'copilot' '--model' 'claude-opus-5.5' '--extra-flag' '-i' 'initial task'"
+	wrapper := launch + "; scion_hrc=$?; (umask 077; tmux capture-pane -p -J -S -40 -t \"$TMUX_PANE\" > " + state.HarnessTailFile + ") 2>/dev/null; echo $scion_hrc > " + state.HarnessExitCodeFile
+	child := []string{"sh", "-c", tmuxAgentWindowShPrefix + shellQuoteSingle(wrapper)[1:] + " \\; set-option"}
+	got := harnessResumeCommand(home, child)
+	decodedWords, ok := parseShellWords(strings.TrimPrefix(got, "sh -c "))
+	if !ok || len(decodedWords) != 1 {
+		t.Fatalf("resume command is not wrapped in sh -c single quotes: %q", got)
+	}
+	decoded := decodedWords[0]
+	for _, expected := range []string{"'copilot' '--model' 'claude-opus-5.5' '--extra-flag' '--continue'", state.HarnessTailFile, state.HarnessExitCodeFile, "scion_hrc=$?", "umask 077", "capture-pane -p -J -S -40"} {
+		if !strings.Contains(decoded, expected) {
+			t.Errorf("resume wrapper missing %q: %s", expected, decoded)
+		}
+	}
+	if strings.Contains(decoded, "initial task") || strings.Count(decoded, "--continue") != 1 {
+		t.Fatalf("one-shot task retained or resume duplicated: %s", decoded)
+	}
+}
+
+func TestHarnessResumeCommandUnwrapsShArgv(t *testing.T) {
+	home := t.TempDir()
+	configPath := filepath.Join(home, ".scion", "harness", "config.yaml")
+	if err := os.MkdirAll(filepath.Dir(configPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configPath, []byte("command:\n  base: [fallback]\n  task_flag: -i\n  resume_flag: --continue\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launch := "sh -c " + shellQuoteSingle("exec copilot-wrapper \"$@\"") + " copilot-wrapper --model claude-opus-5.5 --extra-flag -i 'initial task'"
+	wrapper := launch + "; scion_hrc=$?; (umask 077; tmux capture-pane -p -J -S -40 -t \"$TMUX_PANE\" > " + state.HarnessTailFile + ") 2>/dev/null; echo $scion_hrc > " + state.HarnessExitCodeFile
+	child := []string{"sh", "-c", tmuxAgentWindowShPrefix + shellQuoteSingle(wrapper)[1:] + " \\; set-option"}
+	got := harnessResumeCommand(home, child)
+	decodedWords, ok := parseShellWords(strings.TrimPrefix(got, "sh -c "))
+	if !ok || len(decodedWords) != 1 {
+		t.Fatalf("resume command is not wrapped: %q", got)
+	}
+	decoded := decodedWords[0]
+	for _, expected := range []string{"'sh' '-c' 'exec copilot-wrapper \"$@\"' 'copilot-wrapper' '--model' 'claude-opus-5.5' '--extra-flag' '--continue'", state.HarnessTailFile, state.HarnessExitCodeFile} {
+		if !strings.Contains(decoded, expected) {
+			t.Errorf("resume wrapper missing %q: %s", expected, decoded)
+		}
+	}
+	if strings.Contains(decoded, "initial task") {
+		t.Fatalf("one-shot task retained: %s", decoded)
+	}
+}
+
+func TestExtractHarnessCommandLineRejectsNonTmux(t *testing.T) {
+	if got, ok := extractHarnessCommandLine([]string{"sh", "-c", "echo hello"}); ok || got != "" {
+		t.Fatalf("got %q, %t; want empty, false", got, ok)
 	}
 }
