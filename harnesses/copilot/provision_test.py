@@ -276,6 +276,58 @@ class CopilotConfigFileAuthTest(BaseTelemetryTest):
         with open(os.path.join(self.bundle, "outputs", "resolved-auth.json")) as f:
             return json.load(f)
 
+    def _output_env(self) -> dict[str, str]:
+        with open(os.path.join(self.bundle, "outputs", "env.json"), encoding="utf-8") as f:
+            return json.load(f)
+
+    def _stage_token(self, name: str, value: str) -> dict:
+        secrets_dir = os.path.join(self.bundle, "secrets")
+        os.makedirs(secrets_dir, exist_ok=True)
+        path = os.path.join(secrets_dir, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(value)
+        return {"env_secret_files": {name: path}}
+
+    def test_ambient_hub_ghu_token_matching_token_file_is_not_persisted(self) -> None:
+        token = "ghu_test_rotating_token"
+        token_path = os.path.join(self.home, "hub-token")
+        with open(token_path, "w", encoding="utf-8") as f:
+            f.write(token)
+        os.environ["SCION_GITHUB_TOKEN_PATH"] = token_path
+        os.environ["GITHUB_TOKEN"] = token
+        resolved = self._provision({})
+        self.assertEqual(resolved["method"], "api-key")
+        self.assertEqual(resolved.get("env_var"), "GITHUB_TOKEN")
+        self.assertTrue(resolved.get("github_user_oauth"))
+        self.assertNotIn("COPILOT_GITHUB_TOKEN", self._output_env())
+
+    def test_ambient_hub_ghu_token_with_generation_is_not_persisted(self) -> None:
+        os.environ["GITHUB_TOKEN"] = "ghu_test_rotating_token"
+        os.environ["SCION_GITHUB_TOKEN_GENERATION"] = "1"
+        resolved = self._provision({})
+        self.assertEqual(resolved["method"], "api-key")
+        self.assertTrue(resolved.get("github_user_oauth"))
+        self.assertNotIn("COPILOT_GITHUB_TOKEN", self._output_env())
+
+    def test_broker_staged_hub_ghu_token_with_generation_is_not_persisted(self) -> None:
+        os.environ["SCION_GITHUB_TOKEN_GENERATION"] = "1"
+        resolved = self._provision(self._stage_token("GITHUB_TOKEN", "ghu_test_broker_token"))
+        self.assertEqual(resolved["method"], "api-key")
+        self.assertTrue(resolved.get("github_user_oauth"))
+        self.assertNotIn("COPILOT_GITHUB_TOKEN", self._output_env())
+
+    def test_staged_copilot_static_token_is_persisted(self) -> None:
+        resolved = self._provision(self._stage_token("COPILOT_GITHUB_TOKEN", "ghp_test_static_token"))
+        self.assertEqual(resolved["method"], "api-key")
+        self.assertFalse(resolved.get("github_user_oauth"))
+        self.assertEqual(self._output_env()["COPILOT_GITHUB_TOKEN"], "ghp_test_static_token")
+
+    def test_staged_static_github_token_without_generation_is_persisted(self) -> None:
+        resolved = self._provision(self._stage_token("GITHUB_TOKEN", "ghp_test_static_token"))
+        self.assertEqual(resolved["method"], "api-key")
+        self.assertFalse(resolved.get("github_user_oauth"))
+        self.assertEqual(self._output_env()["COPILOT_GITHUB_TOKEN"], "ghp_test_static_token")
+
     def test_hub_ghu_token_file_resolves_without_persisting_token(self) -> None:
         token_path = os.path.join(self.home, "hub-token")
         with open(token_path, "w", encoding="utf-8") as f:

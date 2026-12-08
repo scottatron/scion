@@ -223,6 +223,16 @@ AUTH = scion_harness.AuthSpec(
 )
 
 
+def _read_hub_github_token() -> str:
+    """Read the current Hub-managed GitHub token without retaining it."""
+    path = (os.environ.get("SCION_GITHUB_TOKEN_PATH") or "/tmp/.github-token").strip()
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def _read_token(ctx: scion_harness.ProvisionContext, env_key: str) -> str:
     """Read the token for an env-based auth method.
 
@@ -814,17 +824,28 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
         resolved = scion_harness.ResolvedAuth(method="none")
 
     hub_user_oauth = False
-    if resolved.method == "none" and not ctx.explicit_type:
+    if not ctx.explicit_type and resolved.method == "none":
         token_path = (os.environ.get("SCION_GITHUB_TOKEN_PATH") or "/tmp/.github-token").strip()
-        try:
-            with open(token_path, "r", encoding="utf-8") as f:
-                hub_token = f.read().strip()
-        except OSError:
-            hub_token = ""
-        if not hub_token:
-            hub_token = os.environ.get("GITHUB_TOKEN", "").strip()
+        hub_token = _read_hub_github_token()
+        if "SCION_GITHUB_TOKEN_GENERATION" in os.environ or not os.path.isfile(token_path):
+            hub_token = hub_token or os.environ.get("GITHUB_TOKEN", "").strip()
         if hub_token.startswith("ghu_"):
             resolved = scion_harness.ResolvedAuth(method="api-key", env_key="GITHUB_TOKEN")
+            hub_user_oauth = True
+    elif (
+        not ctx.explicit_type
+        and resolved.method == "api-key"
+        and resolved.env_key == "GITHUB_TOKEN"
+    ):
+        secret = _read_token(ctx, "GITHUB_TOKEN").strip()
+        hub_token = _read_hub_github_token()
+        generation_set = "SCION_GITHUB_TOKEN_GENERATION" in os.environ
+        matches_hub_token = (
+            bool(hub_token)
+            and secret == hub_token
+            and "GITHUB_TOKEN" not in ctx.env_secret_files
+        )
+        if secret.startswith("ghu_") and (generation_set or matches_hub_token):
             hub_user_oauth = True
 
     env: dict[str, str] = {}
