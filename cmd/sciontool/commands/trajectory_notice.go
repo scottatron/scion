@@ -31,6 +31,7 @@ const trajectoryNoticeFetchTimeout = 2 * time.Second
 // tmuxAgentWindowShPrefix is the canonical prefix built by
 // pkg/runtime.buildTmuxStartCmd when wrapping the harness in the "agent" window.
 const tmuxAgentWindowShPrefix = "tmux new-session -d -s scion -n agent sh -c '"
+const tmuxAgentWindowBinShPrefix = "tmux new-session -d -s scion -n agent /bin/sh -c '"
 
 type trajectoryPolicyFetcher interface {
 	IsConfigured() bool

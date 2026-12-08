@@ -131,8 +131,7 @@ func startSyncHarness(t *testing.T, startGen int64) *syncHarness {
 	h.c = NewClientWithConfig(h.f.srv.URL, "hub-token", "agent-1")
 	h.syn = NewGitHubTokenSyncer()
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(cancel)
-	h.c.StartGitHubTokenRefresh(ctx, &GitHubTokenRefreshConfig{
+	done := h.c.StartGitHubTokenRefresh(ctx, &GitHubTokenRefreshConfig{
 		WaitForKick:    true,
 		Syncer:         h.syn,
 		TokenPath:      h.token,
@@ -141,9 +140,14 @@ func startSyncHarness(t *testing.T, startGen int64) *syncHarness {
 		PaneStopper:    h.stop,
 		ReportActivity: h.act.report,
 	})
-	h.c.StartHeartbeat(ctx, &HeartbeatConfig{
+	heartbeatDone := h.c.StartHeartbeat(ctx, &HeartbeatConfig{
 		Interval:           10 * time.Millisecond,
 		OnGitHubGeneration: h.syn.ObserveGeneration,
+	})
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		<-heartbeatDone
 	})
 	return h
 }

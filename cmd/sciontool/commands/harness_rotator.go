@@ -16,6 +16,7 @@ package commands
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -38,15 +39,22 @@ type harnessRotator struct {
 	uid, gid     int
 	tmux         tmuxRunFunc
 	resumeCmd    string
+	staticEnv    map[string]string
 	isIdle       func() bool
 	pollInterval time.Duration
 	maxWait      time.Duration
 }
 
-func newHarnessRotator(uid, gid int, resumeCmd string, isIdle func() bool) *harnessRotator {
+func newHarnessRotator(uid, gid int, resumeCmd string, envOverlay map[string]string, isIdle func() bool) *harnessRotator {
+	staticEnv := make(map[string]string)
+	for _, name := range githubTokenEnvVars {
+		if value := envOverlay[name]; value != "" {
+			staticEnv[name] = value
+		}
+	}
 	return &harnessRotator{
 		uid: uid, gid: gid, tmux: runTmuxAsAgent, resumeCmd: resumeCmd,
-		isIdle: isIdle, pollInterval: harnessRotationPollInterval,
+		staticEnv: staticEnv, isIdle: isIdle, pollInterval: harnessRotationPollInterval,
 		maxWait: harnessRotationMaxWait,
 	}
 }
@@ -83,13 +91,18 @@ func (r *harnessRotator) RotateGitHubToken(ctx context.Context) error {
 	}
 	for _, name := range githubTokenEnvVars {
 		for _, scope := range [][]string{{"-g"}, {"-t", harnessSessionName}} {
-			args := append(append([]string{"set-environment"}, scope...), "-u", name)
+			args := append([]string{"set-environment"}, scope...)
+			if value, ok := r.staticEnv[name]; ok && value != "" {
+				args = append(args, name, value)
+			} else {
+				args = append(args, "-u", name)
+			}
 			out, err := r.tmux(ctx, r.uid, r.gid, args...)
 			if err != nil {
 				if isMissingPaneOutput(out) {
 					return nil
 				}
-				return fmt.Errorf("clearing %s from tmux environment: %w", name, err)
+				return fmt.Errorf("updating %s in tmux environment: %w", name, err)
 			}
 		}
 	}
@@ -206,18 +219,24 @@ func parseShellWords(line string) ([]string, bool) {
 // extractHarnessCommandLine unwraps the tmux agent-window shell command and
 // returns its effective harness argv line, excluding startup notices and the
 // exit/tail recording suffix.
-func extractHarnessCommandLine(childArgs []string) (string, bool) {
-	if len(childArgs) < 3 || childArgs[0] != "sh" || childArgs[1] != "-c" {
+func unwrapAgentWindowCommand(childArgs []string) (string, bool) {
+	if len(childArgs) < 3 || (childArgs[0] != "sh" && childArgs[0] != "/bin/sh") || childArgs[1] != "-c" {
 		return "", false
 	}
-	i := strings.Index(childArgs[2], tmuxAgentWindowShPrefix)
-	if i < 0 {
-		return "", false
+	for _, prefix := range []string{tmuxAgentWindowShPrefix, tmuxAgentWindowBinShPrefix} {
+		i := strings.Index(childArgs[2], prefix)
+		if i < 0 {
+			continue
+		}
+		wrapper, _, ok := readSingleQuotedContent(childArgs[2][i+len(prefix):])
+		if ok {
+			return wrapper, true
+		}
 	}
-	wrapper, _, ok := readSingleQuotedContent(childArgs[2][i+len(tmuxAgentWindowShPrefix):])
-	if !ok {
-		return "", false
-	}
+	return "", false
+}
+
+func stripHarnessWrapper(wrapper string) string {
 	if strings.HasPrefix(wrapper, "printf ") {
 		if at := strings.Index(wrapper, "; "); at >= 0 {
 			wrapper = wrapper[at+2:]
@@ -226,9 +245,72 @@ func extractHarnessCommandLine(childArgs []string) (string, bool) {
 	if at := strings.Index(wrapper, "; scion_hrc=$?"); at >= 0 {
 		wrapper = wrapper[:at]
 	}
-	wrapper = strings.TrimSpace(wrapper)
+	return strings.TrimSpace(wrapper)
+}
+
+func isNoAuthChildCommand(childArgs []string) bool {
+	wrapper, ok := unwrapAgentWindowCommand(childArgs)
+	if !ok {
+		return false
+	}
+	wrapper = stripHarnessWrapper(wrapper)
+	return wrapper == "exec bash" || strings.HasSuffix(wrapper, "; exec bash")
+}
+
+// hasUnquotedShellControl reports shell syntax that makes wrapper a program
+// rather than a simple argv. Quoted characters are literal argv data.
+func hasUnquotedShellControl(wrapper string) bool {
+	var quote byte
+	for i := 0; i < len(wrapper); i++ {
+		c := wrapper[i]
+		if quote != 0 {
+			if c == quote {
+				quote = 0
+			} else if c == '\\' && quote == '"' && i+1 < len(wrapper) {
+				i++
+			}
+			continue
+		}
+		switch c {
+		case '\\':
+			if i+1 < len(wrapper) {
+				i++
+			}
+		case '\'', '"':
+			quote = c
+		case ';', '&', '|', '`':
+			return true
+		case '$':
+			if i+1 < len(wrapper) && wrapper[i+1] == '(' {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isShellAssignment(word string) bool {
+	eq := strings.IndexByte(word, '=')
+	if eq <= 0 {
+		return false
+	}
+	for i := 0; i < eq; i++ {
+		c := word[i]
+		if !(c == '_' || c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || i > 0 && c >= '0' && c <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+func extractHarnessCommandLine(childArgs []string) (string, bool) {
+	wrapper, ok := unwrapAgentWindowCommand(childArgs)
+	if !ok {
+		return "", false
+	}
+	wrapper = stripHarnessWrapper(wrapper)
 	words, ok := parseShellWords(wrapper)
-	if !ok || len(words) == 0 {
+	if !ok || len(words) == 0 || hasUnquotedShellControl(wrapper) || isShellAssignment(words[0]) || words[0] == "exec" {
 		return "", false
 	}
 	quoted := make([]string, len(words))
@@ -260,6 +342,22 @@ func readSingleQuotedContent(s string) (string, string, bool) {
 // harnessResumeCommand reads staged config and prefers the effective launch
 // argv. Config base is the fallback for runtimes without the tmux wrapper.
 func harnessResumeCommand(agentHome string, rawChildArgs []string) string {
+	if isNoAuthChildCommand(rawChildArgs) {
+		return ""
+	}
+	stagedPath := filepath.Join(agentHome, ".scion", "harness", "inputs", "resume-argv.json")
+	if data, err := os.ReadFile(stagedPath); err == nil {
+		var staged struct {
+			Argv []string `json:"argv"`
+		}
+		if json.Unmarshal(data, &staged) == nil && len(staged.Argv) > 0 {
+			quoted := make([]string, len(staged.Argv))
+			for i, arg := range staged.Argv {
+				quoted[i] = shellQuoteSingle(arg)
+			}
+			return wrapHarnessResumeCommand(strings.Join(quoted, " "))
+		}
+	}
 	path := filepath.Join(agentHome, ".scion", "harness", "config.yaml")
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -285,6 +383,10 @@ func harnessResumeCommand(agentHome string, rawChildArgs []string) string {
 		return ""
 	}
 	cmdLine := buildHarnessResumeCommand(cmdArgs, cfg.Command.ResumeFlag, cfg.Command.TaskFlag)
+	return wrapHarnessResumeCommand(cmdLine)
+}
+
+func wrapHarnessResumeCommand(cmdLine string) string {
 	wrapper := cmdLine + "; scion_hrc=$?; (umask 077; tmux capture-pane -p -J -S -40 -t " + `"$TMUX_PANE"` + " > " + state.HarnessTailFile + ") 2>/dev/null; echo $scion_hrc > " + state.HarnessExitCodeFile
 	return "sh -c " + shellQuoteSingle(wrapper)
 }

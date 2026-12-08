@@ -815,15 +815,26 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
 
     # Auth selection. Copilot falls back to no-auth when selection fails
     # and no explicit type was requested (preserves pre-library behavior).
+    hub_user_oauth = False
     try:
         resolved = ctx.select_auth(AUTH)
     except scion_harness.ProvisionError:
-        if ctx.explicit_type:
+        if not ctx.explicit_type or ctx.explicit_type == "api-key":
+            token_path = (os.environ.get("SCION_GITHUB_TOKEN_PATH") or "/tmp/.github-token").strip()
+            hub_token = _read_hub_github_token()
+            if "SCION_GITHUB_TOKEN_GENERATION" in os.environ or not os.path.isfile(token_path):
+                hub_token = hub_token or os.environ.get("GITHUB_TOKEN", "").strip()
+            if hub_token.startswith("ghu_"):
+                resolved = scion_harness.ResolvedAuth(method="api-key", env_key="GITHUB_TOKEN")
+                hub_user_oauth = True
+            elif ctx.explicit_type:
+                raise
+            else:
+                ctx.info("auth selection failed; falling back to no-auth mode")
+                resolved = scion_harness.ResolvedAuth(method="none")
+        else:
             raise
-        ctx.info("auth selection failed; falling back to no-auth mode")
-        resolved = scion_harness.ResolvedAuth(method="none")
 
-    hub_user_oauth = False
     if not ctx.explicit_type and resolved.method == "none":
         token_path = (os.environ.get("SCION_GITHUB_TOKEN_PATH") or "/tmp/.github-token").strip()
         hub_token = _read_hub_github_token()
@@ -832,21 +843,17 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
         if hub_token.startswith("ghu_"):
             resolved = scion_harness.ResolvedAuth(method="api-key", env_key="GITHUB_TOKEN")
             hub_user_oauth = True
-    elif (
-        not ctx.explicit_type
-        and resolved.method == "api-key"
-        and resolved.env_key == "GITHUB_TOKEN"
-    ):
+    elif not hub_user_oauth and resolved.method == "api-key" and resolved.env_key == "GITHUB_TOKEN":
         secret = _read_token(ctx, "GITHUB_TOKEN").strip()
         hub_token = _read_hub_github_token()
-        generation_set = "SCION_GITHUB_TOKEN_GENERATION" in os.environ
-        matches_hub_token = (
-            bool(hub_token)
-            and secret == hub_token
-            and "GITHUB_TOKEN" not in ctx.env_secret_files
-        )
-        if secret.startswith("ghu_") and (generation_set or matches_hub_token):
-            hub_user_oauth = True
+        if secret.startswith("ghu_"):
+            if hub_token:
+                hub_user_oauth = secret == hub_token
+            else:
+                hub_user_oauth = (
+                    "SCION_GITHUB_TOKEN_GENERATION" in os.environ
+                    and "GITHUB_TOKEN" not in ctx.env_secret_files
+                )
 
     env: dict[str, str] = {}
     extra: dict[str, Any] | None = {"github_user_oauth": True} if hub_user_oauth else None

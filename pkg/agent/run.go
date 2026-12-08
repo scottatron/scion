@@ -3369,6 +3369,9 @@ authDone:
 	if recErr := WriteMoveBundleHomeRecord(agentDir, runCfg); recErr != nil {
 		slog.Warn("Start: failed to write move-bundle home record", "agent", opts.Name, "error", recErr)
 	}
+	if err := stageHarnessResumeArgv(agentHome, noAuthActive, h, runCfg.CommandArgs); err != nil {
+		util.Debugf("Start: failed to stage harness resume argv: %v", err)
+	}
 	id, err := m.Runtime.Run(ctx, runCfg)
 	if err != nil {
 		// agent-info.json was set to the pre-run phase above, before the
@@ -3793,6 +3796,47 @@ func removeAgentTokenFile(agentHome string) error {
 		}
 	}
 	return nil
+}
+
+// stageHarnessResumeArgv stages the task-free argv that should be used when
+// the harness is resumed after an authentication refresh.
+func stageHarnessResumeArgv(agentHome string, noAuth bool, h api.Harness, commandArgs []string) error {
+	home, err := agenthome.Open(agentHome)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer func() { _ = home.Close() }()
+
+	rel := agentplugin.InputsRel + "/resume-argv.json"
+	removeStale := func() error {
+		if err := home.Remove(rel); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if noAuth || h == nil {
+		return removeStale()
+	}
+
+	resumeArgs := h.GetCommand("", true, commandArgs)
+	freshArgs := h.GetCommand("", false, commandArgs)
+	if len(resumeArgs) == 0 || slices.Equal(resumeArgs, freshArgs) {
+		return removeStale()
+	}
+
+	data, err := json.Marshal(struct {
+		Argv []string `json:"argv"`
+	}{Argv: resumeArgs})
+	if err != nil {
+		return err
+	}
+	if err := home.MkdirAll(agentplugin.InputsRel, 0o755); err != nil {
+		return err
+	}
+	return home.WriteFile(rel, data, 0o600)
 }
 
 // removeStaleAuthCandidates removes the staged auth-candidates.json from the
