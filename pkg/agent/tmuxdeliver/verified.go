@@ -616,6 +616,9 @@ func waitReadyInContainer(
 		// A rotation can replace the readiness run while delivery is waiting.
 		if raw, ok := ReadRegularFileBounded(initRunPath, maxReadFileBytes); ok {
 			if run, parsed := state.ParseInitRunSpec(raw); parsed {
+				if nonce != "" && run.Nonce != nonce {
+					return false, nonce
+				}
 				nonce = run.Nonce
 			}
 		}
