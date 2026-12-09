@@ -423,6 +423,37 @@ func TestDeliverVerified_RechecksRotatedHarnessWithoutWaiting(t *testing.T) {
 	}
 }
 
+func TestDeliverVerified_TimeoutFallbackOnlyForMatchingRun(t *testing.T) {
+	dir := t.TempDir()
+	bound, initPath := filepath.Join(dir, "bound"), filepath.Join(dir, "init")
+	if err := os.WriteFile(bound, []byte("bound"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const nonce = "0123456789abcdef0123456789abcdef"
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{Strategy: state.ReadyStrategyHook, Timeout: time.Minute})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, timeoutNonce, outcome string
+		pastes                      int
+	}{
+		{"matching", nonce, OutcomeDelivered, 1},
+		{"stale", "abcdef0123456789abcdef0123456789", OutcomeNotReadyTimeout, 0},
+		{"missing", "", OutcomeNotReadyTimeout, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			runner := &fakeVerifiedRunner{hasSession: true, createdAt: 1}
+			res := DeliverVerified(context.Background(), VerifiedSpec{ReadyStrategy: state.ReadyStrategyHook, ReadyTimeout: time.Minute, Verify: state.DeliveryVerifyNone, SubmitKeys: []string{"Enter"}}, "hello", VerifiedOptions{
+				Runner: runner, SkipReadyWait: true, ReadyTimeoutNonce: tc.timeoutNonce, InitRunPath: initPath,
+				ReadyMarkerPath: filepath.Join(dir, "missing"), LockPath: filepath.Join(dir, "lock"), RotationBoundPath: bound,
+			})
+			if res.Outcome != tc.outcome || runner.pasteCount != tc.pastes {
+				t.Fatalf("result=%+v pastes=%d", res, runner.pasteCount)
+			}
+		})
+	}
+}
+
 func TestDeliverVerified_PromptEventsNonceMismatchIgnored(t *testing.T) {
 	dir := t.TempDir()
 	initPath := filepath.Join(dir, "init-run")

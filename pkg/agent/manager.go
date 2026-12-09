@@ -1701,7 +1701,11 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 		// The broker waits outside injectionLock for verify=none; the container
 		// performs a nonblocking recheck after rotation under its delivery lock.
 		noReadyWait := !probe.isVerifyHook()
-		res, execStatus, toolErr := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait)
+		var timedOutNonce string
+		if d.readyWanted && noReadyWait && probe.readyTimeoutNonce {
+			timedOutNonce = m.readyMemos.timedOutNonce(agent.ContainerID)
+		}
+		res, execStatus, toolErr := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait, timedOutNonce)
 		if execStatus == deliverExecOK {
 			switch res.Outcome {
 			case tmuxdeliver.OutcomeDelivered:

@@ -48,20 +48,22 @@ var (
 )
 
 type deliverCapabilities struct {
-	V              int      `json:"v"`
-	Verify         []string `json:"verify"`
-	Ready          []string `json:"ready"`
-	ResolvedVerify string   `json:"resolved_verify,omitempty"`
+	V                 int      `json:"v"`
+	Verify            []string `json:"verify"`
+	Ready             []string `json:"ready"`
+	ResolvedVerify    string   `json:"resolved_verify,omitempty"`
+	ReadyTimeoutNonce bool     `json:"ready_timeout_nonce,omitempty"`
 }
 
 var (
-	deliverCapabilitiesFlag bool
-	deliverMessageIDs       []string
-	deliverInterrupt        bool
-	deliverNoReadyWait      bool
-	deliverDeadline         time.Duration
-	deliverSpecJSON         string
-	deliverInterruptKeys    []string
+	deliverCapabilitiesFlag  bool
+	deliverMessageIDs        []string
+	deliverInterrupt         bool
+	deliverNoReadyWait       bool
+	deliverReadyTimeoutNonce string
+	deliverDeadline          time.Duration
+	deliverSpecJSON          string
+	deliverInterruptKeys     []string
 )
 
 var deliverCmd = &cobra.Command{
@@ -79,6 +81,7 @@ func init() {
 	deliverCmd.Flags().StringArrayVar(&deliverMessageIDs, "message-id", nil, "Hub message ID(s) carried in this delivery (informational)")
 	deliverCmd.Flags().BoolVar(&deliverInterrupt, "interrupt", false, "Send interrupt keys before pasting")
 	deliverCmd.Flags().BoolVar(&deliverNoReadyWait, "no-ready-wait", false, "Skip the readiness wait before pasting when verify=none (ignored when verify=hook)")
+	deliverCmd.Flags().StringVar(&deliverReadyTimeoutNonce, "ready-timeout-nonce", "", "Permit a broker readiness timeout for this run")
 	deliverCmd.Flags().DurationVar(&deliverDeadline, "deadline", 0, "Overall deadline for readiness, paste, and confirmation (0 derives from the resolved delivery/ready spec)")
 	deliverCmd.Flags().StringVar(&deliverSpecJSON, "spec-json", "", "JSON override for the delivery spec (same schema as SCION_HARNESS_DELIVERY)")
 	deliverCmd.Flags().StringArrayVar(&deliverInterruptKeys, "interrupt-key", nil, "Tmux key(s) to send when --interrupt is set")
@@ -95,10 +98,11 @@ func runDeliver(cmd *cobra.Command, _ []string) error {
 			}
 		}
 		caps := deliverCapabilities{
-			V:              1,
-			Verify:         []string{state.DeliveryVerifyNone, state.DeliveryVerifyHook},
-			Ready:          []string{state.ReadyStrategyHook, state.ReadyStrategyDelay, state.ReadyCapabilityPane},
-			ResolvedVerify: resolvedVerify,
+			ReadyTimeoutNonce: true,
+			V:                 1,
+			Verify:            []string{state.DeliveryVerifyNone, state.DeliveryVerifyHook},
+			Ready:             []string{state.ReadyStrategyHook, state.ReadyStrategyDelay, state.ReadyCapabilityPane},
+			ResolvedVerify:    resolvedVerify,
 		}
 		b, err := json.Marshal(caps)
 		if err != nil {
@@ -132,6 +136,7 @@ func runDeliver(cmd *cobra.Command, _ []string) error {
 		Runner:            deliverRunnerFn(),
 		Interrupt:         deliverInterrupt,
 		SkipReadyWait:     deliverNoReadyWait,
+		ReadyTimeoutNonce: deliverReadyTimeoutNonce,
 		InitRunPath:       initRunFilePath,
 		ReadyMarkerPath:   harnessReadyFilePath,
 		ReadyTimedOutPath: readyTimedOutFilePath,

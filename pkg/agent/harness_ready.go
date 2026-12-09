@@ -317,6 +317,17 @@ type readyMemoStore struct {
 	m  map[string]readyMemo // keyed by nonce
 }
 
+func (s *readyMemoStore) timedOutNonce(containerID string) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for nonce, memo := range s.m {
+		if memo.containerID == containerID && memo.timedOut {
+			return nonce
+		}
+	}
+	return ""
+}
+
 func (s *readyMemoStore) get(containerID, nonce string) readyMemo {
 	s.mu.Lock()
 	defer s.mu.Unlock()

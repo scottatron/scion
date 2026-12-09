@@ -84,10 +84,11 @@ type VerifiedSpec struct {
 
 // VerifiedOptions configures DeliverVerified's I/O and clock dependencies.
 type VerifiedOptions struct {
-	Runner        Runner
-	Interrupt     bool
-	SkipReadyWait bool
-	BufferName    string
+	Runner            Runner
+	Interrupt         bool
+	SkipReadyWait     bool
+	ReadyTimeoutNonce string
+	BufferName        string
 
 	// ReadyDeadline, when non-zero, caps the readiness wait at this absolute
 	// instant (used by the Conduit deliver-message route to enforce its hard
@@ -359,7 +360,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 		if skipReadyWait && !opts.Interrupt {
 			if _, err := os.Lstat(rotationBoundPath); err == nil || !os.IsNotExist(err) {
 				ready, _ := waitReadyInContainer(ctx, opts.Runner, spec, "revalidate", now(), initRunPath, readyMarkerPath, readyTimedOutPath, opts.FileOwnerUID, opts.FileOwnerGID, readyPoll, now, sleep)
-				if !ready {
+				if !ready && !(nonce != "" && opts.ReadyTimeoutNonce == nonce) {
 					unlock()
 					res.Outcome, res.Stage = OutcomeNotReadyTimeout, StageReady
 					return res
