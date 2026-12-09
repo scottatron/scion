@@ -217,14 +217,20 @@ func (m *AgentManager) waitHarnessReadyFor(ctx context.Context, agentID, project
 			completedProbes++
 			lastCompleted = res
 		}
-		if res.Deadline > 0 {
-			deadline = start.Add(res.Deadline)
-		}
 		if res.Nonce != "" {
 			if res.Nonce != lastNonce {
 				memo = m.readyMemos.get(target.ContainerID, res.Nonce)
+				// A rotation replaced the run mid-wait: the replacement gets
+				// its own full deadline instead of what remains of the old one.
+				if lastNonce != "" {
+					start = timings.now()
+					deadline = start.Add(timings.Deadline)
+				}
 			}
 			lastNonce = res.Nonce
+		}
+		if res.Deadline > 0 {
+			deadline = start.Add(res.Deadline)
 		}
 		if res.Ready {
 			if res.Nonce != "" {

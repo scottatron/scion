@@ -657,6 +657,33 @@ func TestWaitHarnessReady_DeadlineRememberedPerNonce(t *testing.T) {
 	}
 }
 
+// TestWaitHarnessReady_RotationMidWaitRestartsDeadline checks that a run
+// replaced shortly before the deadline gets its own full deadline instead
+// of timing out after what remains of the old one.
+func TestWaitHarnessReady_RotationMidWaitRestartsDeadline(t *testing.T) {
+	warns := captureDeadlineWarns(t, "test-agent")
+	begin := time.Now()
+	timings := fastReadyTimings
+	timings.Deadline = 300 * time.Millisecond
+	rt := newFakeReadyRuntime(func(int) (string, error) {
+		if time.Since(begin) < 250*time.Millisecond {
+			return hookProbeNonce("aa11", false), nil
+		}
+		return hookProbeNonce("bb22", false), nil
+	})
+	mgr := newReadyTestManager(rt)
+	mgr.readyTimings = timings
+
+	w0 := warns.count()
+	mgr.waitHarnessReady(context.Background(), "test-agent", "")
+	if el := time.Since(begin); el < 250*time.Millisecond+timings.Deadline-50*time.Millisecond {
+		t.Fatalf("wait took %v; the replacement run must get its own full deadline", el)
+	}
+	if got := warns.count() - w0; got != 1 {
+		t.Fatalf("deadline warns = %d, want 1", got)
+	}
+}
+
 // TestWaitHarnessReady_SeenReadyRunSkipsSettle checks a run already seen
 // ready does not settle again when readiness reappears after a failed probe.
 func TestWaitHarnessReady_SeenReadyRunSkipsSettle(t *testing.T) {
