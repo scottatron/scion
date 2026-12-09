@@ -18,12 +18,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
 	state "github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 )
 
 const (
@@ -369,7 +369,7 @@ func harnessResumeCommand(agentHome string, rawChildArgs []string) string {
 		return ""
 	}
 	stagedPath := filepath.Join(agentHome, ".scion", "harness", "inputs", "resume-argv.json")
-	if data, err := os.ReadFile(stagedPath); err == nil {
+	if data, err := dirfd.ReadFileNoFollow(stagedPath, 1<<20); err == nil {
 		var staged struct {
 			Argv []string `json:"argv"`
 		}

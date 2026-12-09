@@ -221,6 +221,33 @@ func TestHarnessResumeCommandConsumesStagedArgv(t *testing.T) {
 	}
 }
 
+func TestHarnessResumeCommandRejectsUnsafeStagedArgv(t *testing.T) {
+	home := t.TempDir()
+	path := filepath.Join(home, ".scion", "harness", "inputs", "resume-argv.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(home, "target")
+	if err := os.WriteFile(target, []byte(`{"argv":["agent","--continue"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, path); err != nil {
+		t.Fatal(err)
+	}
+	if got := harnessResumeCommand(home, nil); got != "" {
+		t.Fatalf("accepted symlink: %q", got)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, make([]byte, (1<<20)+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := harnessResumeCommand(home, nil); got != "" {
+		t.Fatalf("accepted oversized file: %q", got)
+	}
+}
+
 func TestHarnessResumeCommandRejectsNoAuthCommands(t *testing.T) {
 	for _, command := range []string{"exec bash", "printf 'no auth'; exec bash"} {
 		wrapper := command + "; scion_hrc=$?; (umask 077; tmux capture-pane -p -J -S -40 -t \"$TMUX_PANE\" > " + state.HarnessTailFile + ") 2>/dev/null; echo $scion_hrc > " + state.HarnessExitCodeFile
