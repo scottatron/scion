@@ -55,7 +55,7 @@ command:
   # No --no-remote: Copilot CLI 1.0.103 removed it and exits 1 when given it.
   # Remote control is off by default; the provisioner also writes
   # "remoteSessions": false to ~/.copilot/settings.json.
-  base: ["copilot", "--no-auto-update", "--no-color", "--allow-all"]
+  base: ["sh", "-c", "if [ \"${SCION_COPILOT_GITHUB_USER_OAUTH:-}\" = 1 ]; then token_path=${SCION_GITHUB_TOKEN_PATH:-/tmp/.github-token}; if [ -r \"$token_path\" ]; then hub_token=$(awk '{$1=$1; print}' < \"$token_path\"); case $hub_token in ghu_*) export COPILOT_GITHUB_TOKEN=$hub_token ;; esac; fi; fi; if [ -z \"${COPILOT_GITHUB_TOKEN:-}\" ] && case ${GITHUB_TOKEN:-} in ghs_*) true ;; *) false ;; esac; then unset GITHUB_TOKEN; fi; exec copilot --no-auto-update --no-color --allow-all \"$@\"", "copilot-wrapper"]
   resume_flag: "--continue"
   task_flag: "-i"
   task_position: after_base_args

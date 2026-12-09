@@ -483,7 +483,7 @@ func (config *GitHubTokenRefreshConfig) apply(ctx context.Context, res *GitHubTo
 	}
 	if rotate && config.Rotator != nil {
 		if err := config.Rotator.RotateGitHubToken(ctx); err != nil {
-			config.onError(fmt.Errorf("harness rotation failed: %w", err))
+			return fmt.Errorf("harness rotation failed: %w", err)
 		}
 	}
 	return nil

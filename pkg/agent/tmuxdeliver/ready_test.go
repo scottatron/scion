@@ -56,6 +56,7 @@ func TestParseProbe(t *testing.T) {
 	}{
 		{name: "no session", out: probeOut("", "1000", hookRun, "", "", ""), mode: state.ReadyModeHook, reason: "tmux session not found", wantSettle: time.Second},
 		{name: "hook ready, old marker", out: probeOut("900", "1000", hookRun, "", "nonce="+nonce, "990"), ready: true, mode: state.ReadyModeHook, wantSettle: time.Second},
+		{name: "rotation blocks old marker", out: probeOut("900", "1000", hookRun, "", "nonce="+nonce, "990") + "\nrotating=1\n", mode: state.ReadyModeHook, reason: "harness rotating", wantSettle: time.Second},
 		{name: "hook ready, fresh marker", out: probeOut("900", "1000", hookRun, "", "nonce="+nonce, "1000"), ready: true, mode: state.ReadyModeHook, fresh: true, wantSettle: time.Second},
 		{name: "hook marker missing", out: probeOut("900", "1000", hookRun, "", "", ""), mode: state.ReadyModeHook, reason: "ready marker missing", wantSettle: time.Second},
 		{name: "hook marker from another run", out: probeOut("900", "1000", hookRun, "", "nonce=ffffffffffffffffffffffffffffffff", "990"), mode: state.ReadyModeHook, reason: "ready marker from another run", wantSettle: time.Second},

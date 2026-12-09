@@ -17,6 +17,7 @@ package agent
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -39,6 +40,36 @@ type deliverExecMockRuntime struct {
 	execHandler func(cmd []string, stdin string) (string, error)
 	listHandler func(call int) ([]api.AgentInfo, error)
 	listCalls   int
+}
+
+func TestDeliverExec_PropagatesTimeoutOnlyWhenSupported(t *testing.T) {
+	const nonce = "0123456789abcdef0123456789abcdef"
+	for _, supported := range []bool{true, false} {
+		t.Run(fmt.Sprintf("supported=%v", supported), func(t *testing.T) {
+			var delivered []string
+			rt := &deliverExecMockRuntime{agents: []api.AgentInfo{{ID: "a", Name: "a", ContainerID: "ctr", ContainerStatus: "running"}}}
+			rt.execHandler = func(cmd []string, _ string) (string, error) {
+				if strings.Join(cmd, " ") == "sciontool deliver --capabilities" {
+					return fmt.Sprintf(`{"v":1,"resolved_verify":"none","ready_timeout_nonce":%t}`, supported), nil
+				}
+				if len(cmd) >= 2 && cmd[0] == "sciontool" && cmd[1] == "deliver" {
+					delivered = append([]string(nil), cmd...)
+					return `{"v":1,"outcome":"delivered"}`, nil
+				}
+				return "", errors.New("unexpected exec")
+			}
+			mgr := NewManager(rt).(*AgentManager)
+			defer mgr.Close()
+			mgr.readyMemos.markTimedOut("ctr", nonce)
+			if err := mgr.deliver(context.Background(), deliveryRequest{agentID: "a", message: "hello", readyWanted: true}); err != nil {
+				t.Fatal(err)
+			}
+			got := strings.Contains(strings.Join(delivered, " "), "--ready-timeout-nonce "+nonce)
+			if got != supported {
+				t.Fatalf("timeout flag=%v, command=%v", got, delivered)
+			}
+		})
+	}
 }
 
 func (r *deliverExecMockRuntime) List(_ context.Context, _ map[string]string) ([]api.AgentInfo, error) {
@@ -803,7 +834,7 @@ func TestDeliverExec_ContainerVerifyHookOverridesGenericBrokerHarness(t *testing
 		}
 
 		// Case 2: broker resolves claude (verify=hook), container reports verify=none
-		// -> broker MUST run waitHarnessReady and pass --no-ready-wait.
+		// -> broker waits outside the injection lock and container rechecks without waiting.
 		var noneReadyProbes atomic.Int32
 		var noneDeliverArgv []string
 		rtNone := &deliverExecMockRuntime{

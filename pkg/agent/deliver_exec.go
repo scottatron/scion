@@ -49,15 +49,17 @@ const (
 var deliverCapsRetryBackoff = 100 * time.Millisecond
 
 type deliverCapsPayload struct {
-	V              int      `json:"v"`
-	Verify         []string `json:"verify"`
-	Ready          []string `json:"ready"`
-	ResolvedVerify string   `json:"resolved_verify,omitempty"`
+	V                 int      `json:"v"`
+	Verify            []string `json:"verify"`
+	Ready             []string `json:"ready"`
+	ResolvedVerify    string   `json:"resolved_verify,omitempty"`
+	ReadyTimeoutNonce bool     `json:"ready_timeout_nonce,omitempty"`
 }
 
 type deliverCapsEntry struct {
-	supported      bool
-	resolvedVerify string
+	supported         bool
+	resolvedVerify    string
+	readyTimeoutNonce bool
 }
 
 // deliverCapsKey scopes cached `sciontool deliver --capabilities` results to a
@@ -152,8 +154,9 @@ const (
 // container's advertised resolved verify mode ("none", "hook", or "" for
 // intermediate images that omit resolved_verify).
 type deliverProbeInfo struct {
-	status         deliverProbeResult
-	resolvedVerify string
+	status            deliverProbeResult
+	resolvedVerify    string
+	readyTimeoutNonce bool
 }
 
 func (p deliverProbeInfo) isVerifyHook() bool {
@@ -172,7 +175,7 @@ func (m *AgentManager) probeDeliverSubcommand(ctx context.Context, target *api.A
 	}
 	if entry, ok := m.deliverCaps.get(key); ok {
 		if entry.supported {
-			return deliverProbeInfo{status: deliverProbeSupported, resolvedVerify: entry.resolvedVerify}
+			return deliverProbeInfo{status: deliverProbeSupported, resolvedVerify: entry.resolvedVerify, readyTimeoutNonce: entry.readyTimeoutNonce}
 		}
 		return deliverProbeInfo{status: deliverProbeUnsupported}
 	}
@@ -209,10 +212,10 @@ func (m *AgentManager) runDeliverCapsProbeOnce(ctx context.Context, key deliverC
 		return deliverProbeInfo{status: deliverProbeEmptyOutput}
 	}
 	caps, supported := parseDeliverCapabilities(out)
-	entry := deliverCapsEntry{supported: supported, resolvedVerify: caps.ResolvedVerify}
+	entry := deliverCapsEntry{supported: supported, resolvedVerify: caps.ResolvedVerify, readyTimeoutNonce: caps.ReadyTimeoutNonce}
 	m.deliverCaps.set(key, entry)
 	if supported {
-		return deliverProbeInfo{status: deliverProbeSupported, resolvedVerify: caps.ResolvedVerify}
+		return deliverProbeInfo{status: deliverProbeSupported, resolvedVerify: caps.ResolvedVerify, readyTimeoutNonce: caps.ReadyTimeoutNonce}
 	}
 	return deliverProbeInfo{status: deliverProbeUnsupported}
 }
@@ -338,7 +341,7 @@ func (m *AgentManager) checkContainerRunningBeforeExec(ctx context.Context, cont
 //     the container is absent / not running / restarting);
 //   - deliverExecFailed: any error once `execRunner.Run` has been called, or
 //     unparseable stdout (never text-classified as pre-start).
-func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID string, req tmuxdeliver.Request, messageIDs []string, noReadyWait bool) (tmuxdeliver.Result, deliverExecStatus, error) {
+func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID string, req tmuxdeliver.Request, messageIDs []string, noReadyWait bool, timedOutNonce string) (tmuxdeliver.Result, deliverExecStatus, error) {
 	argv := []string{"sciontool", "deliver"}
 	for _, id := range messageIDs {
 		if id != "" {
@@ -356,6 +359,9 @@ func (m *AgentManager) deliverViaSciontool(ctx context.Context, containerID stri
 	}
 	if noReadyWait {
 		argv = append(argv, "--no-ready-wait")
+	}
+	if timedOutNonce != "" {
+		argv = append(argv, "--ready-timeout-nonce", timedOutNonce)
 	}
 	if budget := computeDeliverExecDeadline(ctx, isInterrupt); budget > 0 {
 		argv = append(argv, "--deadline", budget.String())

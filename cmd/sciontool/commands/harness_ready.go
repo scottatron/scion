@@ -15,6 +15,7 @@
 package commands
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
@@ -37,6 +39,8 @@ import (
 // model-start events. Variables only so tests can point them at a temp directory.
 var (
 	initRunFilePath       = state.HarnessInitRunFile
+	harnessRunBoundPath   = state.HarnessRunBoundFile
+	harnessReadyLockPath  = state.HarnessReadyLockFile
 	harnessReadyFilePath  = state.HarnessReadyFile
 	promptEventsFilePath  = state.HarnessPromptEventsFile
 	readyTimedOutFilePath = state.HarnessReadyTimedOutFile
@@ -55,9 +59,9 @@ const readinessFileMaxBytes = 256
 // promptEventsFileMaxBytes bounds reads of HarnessPromptEventsFile.
 const promptEventsFileMaxBytes = 1024
 
-// writeInitRunFile starts a new readiness run: it removes any init-run file,
-// ready marker, and prompt-events file left by an earlier run, then atomically
-// writes a new init-run file with a fresh nonce and the harness's ready spec
+// writeInitRunFile starts a new readiness run: it removes the ready marker
+// and prompt-events file left by an earlier run, then atomically replaces
+// the init-run file with a fresh nonce and the harness's ready spec
 // (line 1 the mode, line 2 the spec; see state.FormatInitRunSpec). It returns
 // the nonce. Removing the stale marker first means a marker from the previous
 // run can never satisfy the runtime's readiness check.
@@ -70,7 +74,7 @@ const promptEventsFileMaxBytes = 1024
 // its own ready marker. That only affects message delivery timing for that
 // agent's own harness.
 func writeInitRunFile(spec api.ReadySpec) (string, error) {
-	for _, p := range []string{harnessReadyFilePath, initRunFilePath, promptEventsFilePath, readyTimedOutFilePath} {
+	for _, p := range []string{harnessReadyFilePath, promptEventsFilePath, readyTimedOutFilePath} {
 		if err := removeNoFollow(p); err != nil {
 			log.Warn("Harness readiness: removing stale %s: %v", p, err)
 		}
@@ -139,34 +143,62 @@ func markHarnessReady(ev *hooks.Event) {
 	if ev != nil && ev.Name == hooks.EventSessionStart && isCompactSessionStart(ev) {
 		return
 	}
+	nonce, unlock, ok := lockCurrentHarnessRun()
+	if !ok {
+		return
+	}
+	defer unlock()
+	if existing, err := dirfd.ReadFileNoFollow(harnessReadyFilePath, readinessFileMaxBytes); err == nil {
+		if got, ok := state.ParseReadyMarker(string(existing)); ok && got == nonce {
+			return
+		}
+	}
+	if err := writeFileAtomicNoFollow(harnessReadyFilePath, []byte(state.FormatReadyMarkerAt(nonce, readyNowFn())), readinessFileMode); err != nil {
+		log.Debug("harness ready marker: write: %v", err)
+	}
+}
+
+// lockCurrentHarnessRun binds a hook to its originating run while rotation
+// cannot replace that run or its readiness and prompt-event files.
+func lockCurrentHarnessRun() (string, func(), bool) {
+	if _, err := os.Lstat(state.HarnessRotationFile); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return "", nil, false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	unlock, err := tmuxdeliver.AcquireDeliverLock(ctx, harnessReadyLockPath, 0, 0)
+	if err != nil {
+		return "", nil, false
+	}
 	data, err := dirfd.ReadFileNoFollow(initRunFilePath, readinessFileMaxBytes)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			log.Debug("harness ready marker: reading init-run file: %v", err)
 		}
-		return
+		unlock()
+		return "", nil, false
 	}
 	run, ok := state.ParseInitRunSpec(string(data))
 	if !ok {
 		log.Debug("harness ready marker: init-run file is not well formed")
-		return
+		unlock()
+		return "", nil, false
 	}
-	if existing, err := dirfd.ReadFileNoFollow(harnessReadyFilePath, readinessFileMaxBytes); err == nil {
-		if got, ok := state.ParseReadyMarker(string(existing)); ok && got == run.Nonce {
-			return
+	if _, err := os.Lstat(harnessRunBoundPath); err == nil || !errors.Is(err, os.ErrNotExist) {
+		if os.Getenv(state.HarnessRunNonceEnv) != run.Nonce {
+			unlock()
+			return "", nil, false
 		}
 	}
-	if err := writeFileAtomicNoFollow(harnessReadyFilePath, []byte(state.FormatReadyMarkerAt(run.Nonce, readyNowFn())), readinessFileMode); err != nil {
-		log.Debug("harness ready marker: write: %v", err)
-	}
+	return run.Nonce, unlock, true
 }
 
 // recordPromptEvent updates HarnessPromptEventsFile ({nonce, seq, at_ms, ...})
 // on normalised prompt-submit and model-start events so in-container delivery
 // verification can confirm that the harness accepted a pasted prompt, and
 // tracks the most recent turn/model/tool hook event in LastHook so busy
-// detection can treat an unmatched *-start hook as busy (design §3.3). It
-// never fails or delays the hook.
+// detection can treat an unmatched *-start hook as busy (design §3.3). Its
+// lock wait is bounded and it never fails the hook.
 //
 // For model-start (e.g. Antigravity PreInvocation), continuation invocations
 // within an in-flight turn carry invocationNum >= 1 and must not advance seq
@@ -181,18 +213,11 @@ func recordPromptEvent(ev *hooks.Event) {
 	if !isConfirm && !isLifecycle {
 		return
 	}
-	data, err := dirfd.ReadFileNoFollow(initRunFilePath, readinessFileMaxBytes)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			log.Debug("prompt events: reading init-run file: %v", err)
-		}
-		return
-	}
-	run, ok := state.ParseInitRunSpec(string(data))
+	nonce, unlockRun, ok := lockCurrentHarnessRun()
 	if !ok {
-		log.Debug("prompt events: init-run file is not well formed")
 		return
 	}
+	defer unlockRun()
 
 	// Serialise concurrent hook read-modify-writes of promptEventsFilePath with
 	// a bounded advisory flock so a lifecycle hook (tool-start/end, model-end)
@@ -204,11 +229,11 @@ func recordPromptEvent(ev *hooks.Event) {
 	var cur state.PromptEvents
 	if existing, err := dirfd.ReadFileNoFollow(promptEventsFilePath, promptEventsFileMaxBytes); err == nil {
 		var parsed state.PromptEvents
-		if jerr := json.Unmarshal(existing, &parsed); jerr == nil && parsed.Nonce == run.Nonce {
+		if jerr := json.Unmarshal(existing, &parsed); jerr == nil && parsed.Nonce == nonce {
 			cur = parsed
 		}
 	}
-	cur.Nonce = run.Nonce
+	cur.Nonce = nonce
 	cur.AtMS = readyNowFn().UnixMilli()
 	if isConfirm {
 		cur.Seq++

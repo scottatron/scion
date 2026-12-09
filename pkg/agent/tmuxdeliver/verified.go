@@ -84,10 +84,11 @@ type VerifiedSpec struct {
 
 // VerifiedOptions configures DeliverVerified's I/O and clock dependencies.
 type VerifiedOptions struct {
-	Runner        Runner
-	Interrupt     bool
-	SkipReadyWait bool
-	BufferName    string
+	Runner            Runner
+	Interrupt         bool
+	SkipReadyWait     bool
+	ReadyTimeoutNonce string
+	BufferName        string
 
 	// ReadyDeadline, when non-zero, caps the readiness wait at this absolute
 	// instant (used by the Conduit deliver-message route to enforce its hard
@@ -114,6 +115,7 @@ type VerifiedOptions struct {
 	PromptEventsPath  string
 	LockPath          string
 	AgentInfoPath     string
+	RotationBoundPath string
 
 	// IsBusy overrides local agent-info.json and hook-event busy detection when
 	// non-nil.
@@ -128,6 +130,11 @@ type VerifiedOptions struct {
 	Sleep func(ctx context.Context, d time.Duration) bool
 }
 
+// AcquireDeliverLock serializes harness rotation with delivery across processes.
+func AcquireDeliverLock(ctx context.Context, path string, uid, gid int) (func(), error) {
+	return acquireDeliverLock(ctx, path, uid, gid, time.Time{}, time.Now, sleepCtx)
+}
+
 const (
 	defaultVerifiedReadyPoll   = 100 * time.Millisecond
 	defaultVerifiedConfirmPoll = 50 * time.Millisecond
@@ -135,7 +142,7 @@ const (
 )
 
 var (
-	sessionCreatedArgv = []string{"tmux", "display-message", "-p", "-t", "scion:", "#{session_created}"}
+	sessionCreatedArgv = []string{"tmux", "display-message", "-p", "-t", "scion:", "#{?@scion_harness_started,#{@scion_harness_started},#{session_created}}"}
 	hasSessionArgv     = []string{"tmux", "has-session", "-t", "scion"}
 	capturePaneArgv    = []string{"tmux", "capture-pane", "-p", "-t", Target}
 )
@@ -186,6 +193,10 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 	lockPath := opts.LockPath
 	if lockPath == "" {
 		lockPath = state.HarnessDeliverLockFile
+	}
+	rotationBoundPath := opts.RotationBoundPath
+	if rotationBoundPath == "" {
+		rotationBoundPath = state.HarnessRunBoundFile
 	}
 	readyPoll := opts.ReadyPollInterval
 	if readyPoll <= 0 {
@@ -242,6 +253,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 	var totalReady time.Duration
 	var totalConfirm time.Duration
 	var firstSeq0 int64
+	var firstPastedNonce string
 	var haveFirstSeq0 bool
 	pastedAttempts := 0
 
@@ -318,6 +330,50 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 			res.Err = lockErr
 			return res
 		}
+		// Rotation may have begun after the readiness probe. Never fall back
+		// to a blind paste while the pane is being replaced.
+		if _, err := os.Lstat(state.HarnessRotationFile); err == nil || !os.IsNotExist(err) {
+			unlock()
+			if pastedAttempts > 0 {
+				res.Attempts = pastedAttempts
+				res.Outcome = OutcomeUnconfirmed
+			} else {
+				res.Outcome = OutcomeNotReadyTimeout
+			}
+			res.Stage = StageReady
+			return res
+		}
+		if raw, ok := ReadRegularFileBounded(initRunPath, maxReadFileBytes); ok {
+			if run, valid := state.ParseInitRunSpec(raw); valid && run.Nonce != nonce {
+				unlock()
+				if pastedAttempts > 0 {
+					res.Attempts = pastedAttempts
+					res.Outcome = OutcomeUnconfirmed
+				} else {
+					res.Outcome = OutcomeNotReadyTimeout
+				}
+				res.Stage = StageReady
+				return res
+			}
+		}
+		if pastedAttempts > 0 && nonce != firstPastedNonce {
+			unlock()
+			res.Attempts = pastedAttempts
+			res.Outcome, res.Stage = OutcomeUnconfirmed, StageConfirm
+			return res
+		}
+		// For buffered verify=none calls, the broker waited outside its
+		// injection lock. A rotation since then requires a nonblocking check.
+		if skipReadyWait && !opts.Interrupt {
+			if _, err := os.Lstat(rotationBoundPath); err == nil || !os.IsNotExist(err) {
+				ready, _ := waitReadyInContainer(ctx, opts.Runner, spec, "revalidate", now(), initRunPath, readyMarkerPath, readyTimedOutPath, opts.FileOwnerUID, opts.FileOwnerGID, readyPoll, now, sleep)
+				if !ready && (nonce == "" || opts.ReadyTimeoutNonce != nonce) {
+					unlock()
+					res.Outcome, res.Stage = OutcomeNotReadyTimeout, StageReady
+					return res
+				}
+			}
+		}
 
 		// 3. Snapshot confirm counter & busy state before pasting.
 		// Preserve attempt 1's baseline across retries so a late confirmation
@@ -387,6 +443,9 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 				res.Stage = pe.Stage
 			}
 			return res
+		}
+		if pastedAttempts == 0 {
+			firstPastedNonce = nonce
 		}
 		pastedAttempts = attempt
 
@@ -555,12 +614,22 @@ func waitReadyInContainer(
 	}
 
 	for {
-		// Re-read init-run file if we didn't have a nonce yet.
-		if nonce == "" {
-			if raw, ok := ReadRegularFileBounded(initRunPath, maxReadFileBytes); ok {
-				if run, parsed := state.ParseInitRunSpec(raw); parsed {
-					nonce = run.Nonce
+		if _, err := os.Lstat(state.HarnessRotationFile); err == nil || !os.IsNotExist(err) {
+			if !sleep(ctx, min(pollInterval, deadline.Sub(now()))) {
+				return false, nonce
+			}
+			if !now().Before(deadline) {
+				return false, nonce
+			}
+			continue
+		}
+		// A rotation can replace the readiness run while delivery is waiting.
+		if raw, ok := ReadRegularFileBounded(initRunPath, maxReadFileBytes); ok {
+			if run, parsed := state.ParseInitRunSpec(raw); parsed {
+				if nonce != "" && run.Nonce != nonce {
+					return false, nonce
 				}
+				nonce = run.Nonce
 			}
 		}
 

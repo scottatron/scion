@@ -31,6 +31,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
@@ -498,6 +499,10 @@ func RunInit(args []string, opts InitRunOptions) int {
 	if applied, previous, current := suppgroups.ApplySharedDirUmask(); applied {
 		log.Info("nfs shared-dir groups granted: umask %04o (was %04o)", current, previous)
 	}
+
+	// Preserve the runtime's original argv for token-refresh respawns; later
+	// startup banners mutate the tmux shell command and are presentation-only.
+	rawChildArgs := append([]string(nil), childArgs...)
 
 	// Set up scion user UID/GID to match host user
 	targetUID, targetGID, rootless := runSetupHostUser(opts.RequirePrivilegeDrop)
@@ -1172,6 +1177,28 @@ func RunInit(args []string, opts InitRunOptions) int {
 		return 1
 	}
 
+	// Provisioners run under minimalEnv, which intentionally removes
+	// GITHUB_TOKEN. Stage the initial token first so hooks can use the
+	// credential helper without receiving the token in their environment.
+	_, userTokenMode := os.LookupEnv(hub.EnvGitHubTokenGeneration)
+	initialGitHubToken := os.Getenv("GITHUB_TOKEN")
+	if (hub.IsGitHubAppEnabled() || userTokenMode) && initialGitHubToken != "" {
+		if err := hub.WriteGitHubTokenFile(hub.GitHubTokenPath(), initialGitHubToken, targetUID, targetGID); err != nil {
+			log.Error("Failed to stage initial GitHub token before pre-start hooks: %v", err)
+		} else {
+			log.Info("Staged initial GitHub token before pre-start hooks")
+			// The credential helper rejects a token without a valid companion
+			// expiry file, so stage the supplied expiry alongside it.
+			if expiryStr := os.Getenv(hub.EnvGitHubTokenExpiry); expiryStr != "" {
+				if expiry, perr := parseGitHubTokenExpiry(expiryStr); perr != nil {
+					log.Error("Failed to parse GitHub token expiry %q for pre-start staging: %v", expiryStr, perr)
+				} else if err := hub.WriteGitHubTokenExpiry(hub.GitHubTokenPath(), expiry, targetUID, targetGID); err != nil {
+					log.Error("Failed to stage initial GitHub token expiry before pre-start hooks: %v", err)
+				}
+			}
+		}
+	}
+
 	// Run pre-start hooks (after setup, before child process)
 	log.Info("Running pre-start hooks...")
 	preStartStart := time.Now()
@@ -1480,6 +1507,12 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// message. Failure only means the runtime falls back to its session-age
 	// check, so it is not fatal.
 	readySpec := hooks.LoadReadySpec(os.Getenv)
+	if err := removeNoFollow(state.HarnessRotationFile); err != nil {
+		log.Warn("Harness readiness: removing stale rotation gate: %v", err)
+	}
+	if err := removeNoFollow(state.HarnessRunBoundFile); err != nil {
+		log.Warn("Harness readiness: removing stale run binding: %v", err)
+	}
 	readyNonce, err := writeInitRunFile(readySpec)
 	if err != nil {
 		log.Warn("Harness readiness: writing init-run file: %v", err)
@@ -1824,6 +1857,55 @@ func RunInit(args []string, opts InitRunOptions) int {
 		_, userTokenMode := os.LookupEnv(hub.EnvGitHubTokenGeneration)
 		if (hub.IsGitHubAppEnabled() || userTokenMode) && hubClient != nil && hubClient.IsConfigured() {
 			tokenPath := hub.GitHubTokenPath()
+			resumeCmd := harnessResumeCommand(agentHome, rawChildArgs)
+			rotator := newHarnessRotator(targetUID, targetGID, resumeCmd, harnessEnvOverlay, func() bool {
+				activity := statusHandler.CurrentActivity()
+				return activity == state.ActivityIdle || activity == state.ActivityWaitingForInput || activity == state.ActivityGitHubAuthRequired
+			})
+			rotator.resetReady = func() (string, error) {
+				if err := writeFileAtomicNoFollow(state.HarnessRunBoundFile, []byte("bound\n"), 0o644); err != nil {
+					return "", err
+				}
+				return writeInitRunFile(readySpec)
+			}
+			// The respawned harness resumes without a prompt. Put an idle-like
+			// activity back to initializing so its session-start hook leaves it
+			// there, then let a watcher for the new nonce move it to idle.
+			rotator.prepareRespawn = func() {
+				for _, from := range []state.Activity{state.ActivityIdle, state.ActivityWaitingForInput, state.ActivityGitHubAuthRequired} {
+					var swapped bool
+					var err error
+					if from == state.ActivityGitHubAuthRequired {
+						// Drop the disconnect warning with the activity it described.
+						swapped, err = statusHandler.ReplaceActivityAndMessageIf(from, state.ActivityInitializing, "")
+					} else {
+						swapped, err = statusHandler.ReplaceActivityIf(from, state.ActivityInitializing)
+					}
+					if err != nil {
+						log.Error("Failed to reset activity before harness respawn: %v", err)
+					} else if swapped {
+						return
+					}
+				}
+			}
+			rotator.afterRespawn = func(nonce string) {
+				if readyWatchCtx == nil {
+					return
+				}
+				cfg := readyCfg
+				cfg.Nonce = nonce
+				cfg.HasInitialTask = false
+				cfg.Start = time.Now()
+				go watchHarnessReady(readyWatchCtx, cfg)
+			}
+			rotator.acquireLock = func(ctx context.Context) (func(), error) {
+				return tmuxdeliver.AcquireDeliverLock(ctx, state.HarnessDeliverLockFile, targetUID, targetGID)
+			}
+			rotator.acquireReadyLock = func(ctx context.Context) (func(), error) {
+				return tmuxdeliver.AcquireDeliverLock(ctx, state.HarnessReadyLockFile, targetUID, targetGID)
+			}
+			rotator.beginRotation = func() error { return writeFileAtomicNoFollow(state.HarnessRotationFile, []byte("rotating\n"), 0o644) }
+			rotator.endRotation = func() error { return removeNoFollow(state.HarnessRotationFile) }
 
 			if id := userModeGitIdentity(); userTokenMode && id != nil {
 				if err := hub.SyncGitIdentity(filepath.Join(agentHome, ".gitconfig"), id, targetUID, targetGID); err != nil {
@@ -1849,10 +1931,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 			// Parse initial token expiry to schedule first refresh
 			expiryStr := os.Getenv(hub.EnvGitHubTokenExpiry)
 			if expiryStr != "" {
-				ghTokenExpiry, err := time.Parse("2006-01-02T15:04:05Z", expiryStr)
-				if err != nil {
-					ghTokenExpiry, err = time.Parse(time.RFC3339, expiryStr)
-				}
+				ghTokenExpiry, err := parseGitHubTokenExpiry(expiryStr)
 				if err != nil {
 					log.Error("Failed to parse GitHub token expiry %q: %v", expiryStr, err)
 				} else {
@@ -1892,6 +1971,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 							Syncer:         ghTokenSyncer,
 							GitconfigPath:  filepath.Join(agentHome, ".gitconfig"),
 							PaneStopper:    newHarnessPaneStopper(targetUID, targetGID),
+							Rotator:        rotator,
 							ReportActivity: gitHubAuthActivityReporter(hubClient, statusHandler),
 							OnCutoff: func() error {
 								if shellIsolation {
@@ -1924,6 +2004,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 					Syncer:         ghTokenSyncer,
 					GitconfigPath:  filepath.Join(agentHome, ".gitconfig"),
 					PaneStopper:    newHarnessPaneStopper(targetUID, targetGID),
+					Rotator:        rotator,
 					ReportActivity: gitHubAuthActivityReporter(hubClient, statusHandler),
 					OnCutoff: func() error {
 						if shellIsolation {
@@ -5650,4 +5731,12 @@ func userModeGitIdentity() *hub.GitHubGitIdentity {
 		return nil
 	}
 	return &hub.GitHubGitIdentity{Name: name, Email: email}
+}
+
+func parseGitHubTokenExpiry(s string) (time.Time, error) {
+	t, err := time.Parse("2006-01-02T15:04:05Z", s)
+	if err != nil {
+		t, err = time.Parse(time.RFC3339, s)
+	}
+	return t, err
 }

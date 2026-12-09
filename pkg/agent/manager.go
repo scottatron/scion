@@ -1698,14 +1698,14 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 		return &finalDeliveryError{Err: fmt.Errorf("harness delivery capabilities probe failed (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
 	}
 	if probe.status == deliverProbeSupported {
-		// For verify=hook, readiness waits in-container (never pass
-		// --no-ready-wait). For verify=none (or older images omitting
-		// resolved_verify), the broker already ran waitHarnessReady outside
-		// injectionLock when d.readyWanted was true, and must not wait when
-		// d.readyWanted is false (MessageBuffer.Close flushes, interrupts),
-		// so pass --no-ready-wait.
+		// The broker waits outside injectionLock for verify=none; the container
+		// performs a nonblocking recheck after rotation under its delivery lock.
 		noReadyWait := !probe.isVerifyHook()
-		res, execStatus, toolErr := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait)
+		var timedOutNonce string
+		if d.readyWanted && noReadyWait && probe.readyTimeoutNonce {
+			timedOutNonce = m.readyMemos.timedOutNonce(agent.ContainerID)
+		}
+		res, execStatus, toolErr := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait, timedOutNonce)
 		if execStatus == deliverExecOK {
 			switch res.Outcome {
 			case tmuxdeliver.OutcomeDelivered:
@@ -1728,6 +1728,9 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 				}
 				return nil
 			case tmuxdeliver.OutcomeNotReadyTimeout:
+				if d.readyWanted && !probe.isVerifyHook() {
+					return fmt.Errorf("harness not ready (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)
+				}
 				return &finalDeliveryError{Err: fmt.Errorf("harness not ready (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
 			case tmuxdeliver.OutcomeDisabled:
 				return &finalDeliveryError{Err: fmt.Errorf("agent %q does not support message delivery", agent.Name)}

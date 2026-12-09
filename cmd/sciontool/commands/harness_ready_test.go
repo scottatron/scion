@@ -38,9 +38,15 @@ import (
 func useReadinessPaths(t *testing.T, dir string) (initRun, ready string) {
 	t.Helper()
 	oldInit, oldReady := initRunFilePath, harnessReadyFilePath
+	oldBound, oldLock := harnessRunBoundPath, harnessReadyLockPath
 	initRunFilePath = filepath.Join(dir, "scion-init-run")
 	harnessReadyFilePath = filepath.Join(dir, "scion-harness-ready")
-	t.Cleanup(func() { initRunFilePath, harnessReadyFilePath = oldInit, oldReady })
+	harnessRunBoundPath = filepath.Join(dir, "scion-run-bound")
+	harnessReadyLockPath = filepath.Join(dir, "scion-ready.lock")
+	t.Cleanup(func() {
+		initRunFilePath, harnessReadyFilePath = oldInit, oldReady
+		harnessRunBoundPath, harnessReadyLockPath = oldBound, oldLock
+	})
 	return initRunFilePath, harnessReadyFilePath
 }
 
@@ -133,6 +139,46 @@ func TestWriteInitRunFile_NewNonceAndStaleMarkerRemoved(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "a new run removes the previous run's marker")
 	gotNonce, _ := readInitRun(t, initRun)
 	assert.Equal(t, second, gotNonce)
+}
+
+func TestMarkHarnessReadyRequiresOriginAfterRotation(t *testing.T) {
+	dir := t.TempDir()
+	_, ready := useReadinessPaths(t, dir)
+	nonce, err := writeInitRunFile(hookSpec)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(harnessRunBoundPath, []byte("bound"), 0o644))
+	t.Setenv(state.HarnessRunNonceEnv, "old-run")
+	markHarnessReady(sessionStart("startup"))
+	_, ok := readMarker(t, ready)
+	assert.False(t, ok, "old harness must not mark replacement ready")
+	t.Setenv(state.HarnessRunNonceEnv, nonce)
+	markHarnessReady(sessionStart("startup"))
+	got, ok := readMarker(t, ready)
+	require.True(t, ok)
+	assert.Equal(t, nonce, got)
+}
+
+func TestPromptEventsRequireOriginAfterRotation(t *testing.T) {
+	dir := t.TempDir()
+	useReadinessPaths(t, dir)
+	oldEvents := promptEventsFilePath
+	promptEventsFilePath = filepath.Join(dir, "events")
+	t.Cleanup(func() { promptEventsFilePath = oldEvents })
+	nonce, err := writeInitRunFile(hookSpec)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(harnessRunBoundPath, []byte("bound"), 0o644))
+	t.Setenv(state.HarnessRunNonceEnv, "old-run")
+	recordPromptEvent(&hooks.Event{Name: hooks.EventPromptSubmit})
+	_, err = os.Stat(promptEventsFilePath)
+	assert.True(t, os.IsNotExist(err), "old harness must not confirm replacement delivery")
+	t.Setenv(state.HarnessRunNonceEnv, nonce)
+	recordPromptEvent(&hooks.Event{Name: hooks.EventPromptSubmit})
+	raw, err := os.ReadFile(promptEventsFilePath)
+	require.NoError(t, err)
+	var event state.PromptEvents
+	require.NoError(t, json.Unmarshal(raw, &event))
+	assert.Equal(t, nonce, event.Nonce)
+	assert.EqualValues(t, 1, event.Seq)
 }
 
 func TestWriteInitRunFile_SymlinkedDirectoryRefused(t *testing.T) {

@@ -469,8 +469,8 @@ func bufferKey(agentID, projectID string) string {
 // set and mb.waitReady is configured, the readiness wait runs once, before
 // the messages are taken: messages that arrive during the wait join this
 // delivery, and the flush their own timer starts finds nothing left. The
-// wait runs once per flush, never per retry, and mb.mu is not held while
-// waiting, so Send never blocks.
+// wait runs again after a not-ready delivery result, and mb.mu is not held
+// while waiting, so Send never blocks.
 //
 // A failure is retried up to mb.maxFlushAttempts times with a short backoff,
 // unless it is a PartialDeliveryError: once some of the coalesced text has
@@ -577,6 +577,9 @@ func (mb *MessageBuffer) flush(agentID, key string, waitForReady bool) {
 
 	var err error
 	for attempt := 1; attempt <= mb.maxFlushAttempts; attempt++ {
+		if attempt > 1 && errors.Is(err, ErrHarnessNotReady) && f.readyWanted {
+			mb.waitReady(mb.closeCtx, agentID, projectID)
+		}
 		if mb.deliverFlush != nil {
 			err = mb.deliverFlush(f)
 		} else {

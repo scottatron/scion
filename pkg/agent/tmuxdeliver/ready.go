@@ -83,9 +83,10 @@ func (t Timings) WithDefaults() Timings {
 // request.
 func ProbeArgv() []string {
 	script := `if tmux has-session -t scion 2>/dev/null; then ` +
-		`echo "session=$(tmux display-message -p -t scion: '#{session_created}' 2>/dev/null)"; ` +
+		`echo "session=$(tmux display-message -p -t scion: '#{?@scion_harness_started,#{@scion_harness_started},#{session_created}}' 2>/dev/null)"; ` +
 		`else echo "session="; fi; ` +
 		`echo "now=$(date +%s)"; ` +
+		`if [ -e ` + state.HarnessRotationFile + ` ] || [ -L ` + state.HarnessRotationFile + ` ]; then echo "rotating=1"; fi; ` +
 		`echo "initrun=$(` + regularFileGuard(state.HarnessInitRunFile) + ` && head -c 256 ` + state.HarnessInitRunFile + ` 2>/dev/null | head -n 1)"; ` +
 		`echo "initspec=$(` + regularFileGuard(state.HarnessInitRunFile) + ` && head -c 256 ` + state.HarnessInitRunFile + ` 2>/dev/null | sed -n 2p)"; ` +
 		`echo "ready=$(` + regularFileGuard(state.HarnessReadyFile) + ` && head -c 256 ` + state.HarnessReadyFile + ` 2>/dev/null | head -n 1)"; ` +
@@ -169,6 +170,10 @@ func ParseProbe(out string, settleFallback, settle time.Duration) Probe {
 		}
 	}
 	res.Settle = settle
+	if fields["rotating"] == "1" {
+		res.Reason = "harness rotating"
+		return res
+	}
 
 	created, err := strconv.ParseInt(strings.TrimSpace(fields["session"]), 10, 64)
 	if err != nil || created <= 0 {
