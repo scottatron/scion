@@ -1873,7 +1873,15 @@ func RunInit(args []string, opts InitRunOptions) int {
 			// there, then let a watcher for the new nonce move it to idle.
 			rotator.prepareRespawn = func() {
 				for _, from := range []state.Activity{state.ActivityIdle, state.ActivityWaitingForInput, state.ActivityGitHubAuthRequired} {
-					if swapped, err := statusHandler.ReplaceActivityIf(from, state.ActivityInitializing); err != nil {
+					var swapped bool
+					var err error
+					if from == state.ActivityGitHubAuthRequired {
+						// Drop the disconnect warning with the activity it described.
+						swapped, err = statusHandler.ReplaceActivityAndMessageIf(from, state.ActivityInitializing, "")
+					} else {
+						swapped, err = statusHandler.ReplaceActivityIf(from, state.ActivityInitializing)
+					}
+					if err != nil {
 						log.Error("Failed to reset activity before harness respawn: %v", err)
 					} else if swapped {
 						return
