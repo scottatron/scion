@@ -178,6 +178,10 @@ func TestWaitHarnessReady_UsesLine2Settle(t *testing.T) {
 // legacyReadinessProbeScript is the readiness probe script of hosts that
 // predate the ready spec, copied verbatim, so the format test below runs
 // what an old host runs.
+func regularFileGuard(path string) string {
+	return `[ -f ` + path + ` ] && [ ! -L ` + path + ` ]`
+}
+
 func legacyReadinessProbeScript() string {
 	return `if tmux has-session -t scion 2>/dev/null; then ` +
 		`echo "session=$(tmux display-message -p -t scion: '#{session_created}' 2>/dev/null)"; ` +

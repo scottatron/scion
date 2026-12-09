@@ -17,14 +17,12 @@ package agent
 import (
 	"context"
 	"errors"
-	"fmt"
 	"log/slog"
-	"strconv"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/runtime"
 	"github.com/GoogleCloudPlatform/scion/pkg/util/logging"
 )
@@ -92,129 +90,20 @@ func (t harnessReadyTimings) withDefaults() harnessReadyTimings {
 const readyModeNoInitRun = "no-init-run"
 
 // readinessProbeArgv is the single command run per probe. It reports whether
-// tmux session "scion" exists and when it was created, the container's
+// tmux session "scion" exists and when its harness was launched, the container's
 // current time (so every age uses one clock), the first line of each
 // readiness file and the second line of the init-run file (the ready spec),
 // size-capped, and the ready marker's mtime (stat -c %Y, which busybox and
 // coreutils both support). The initrun line is unchanged from hosts that
 // predate the ready spec, which read only it. Either file is read only when
-// it is a regular file and not a symlink; see regularFileGuard. It always exits 0; missing
+// it is a regular file and not a symlink. It always exits 0; missing
 // pieces show up as empty values.
-func readinessProbeArgv() []string {
-	script := `if tmux has-session -t scion 2>/dev/null; then ` +
-		`echo "session=$(tmux display-message -p -t scion: '#{session_created}' 2>/dev/null)"; ` +
-		`else echo "session="; fi; ` +
-		`echo "now=$(date +%s)"; ` +
-		`echo "initrun=$(` + regularFileGuard(state.HarnessInitRunFile) + ` && head -c 256 ` + state.HarnessInitRunFile + ` 2>/dev/null | head -n 1)"; ` +
-		`echo "initspec=$(` + regularFileGuard(state.HarnessInitRunFile) + ` && head -c 256 ` + state.HarnessInitRunFile + ` 2>/dev/null | sed -n 2p)"; ` +
-		`echo "ready=$(` + regularFileGuard(state.HarnessReadyFile) + ` && head -c 256 ` + state.HarnessReadyFile + ` 2>/dev/null | head -n 1)"; ` +
-		`echo "readymtime=$(` + regularFileGuard(state.HarnessReadyFile) + ` && stat -c %Y ` + state.HarnessReadyFile + ` 2>/dev/null)"`
-	return []string{"sh", "-c", script}
-}
+func readinessProbeArgv() []string { return tmuxdeliver.ProbeArgv() }
 
-// regularFileGuard is a shell test that succeeds only when path is a regular
-// file and not a symlink; anything else (missing, a symlink, a FIFO, a
-// directory) is reported as an empty value, the same as a missing file.
-func regularFileGuard(path string) string {
-	return `[ -f ` + path + ` ] && [ ! -L ` + path + ` ]`
-}
+type readinessProbe = tmuxdeliver.Probe
 
-// readinessProbe is the parsed result of one probe.
-type readinessProbe struct {
-	// Ready reports whether the harness can take a pasted message.
-	Ready bool
-	// Mode is state.ReadyModeHook, state.ReadyModeSettle or
-	// readyModeNoInitRun.
-	Mode string
-	// Nonce is the init-run nonce, empty without a valid init-run file.
-	Nonce string
-	// Reason says why the probe is not ready; empty when Ready.
-	Reason string
-	// MarkerFresh reports, in hook mode, that the ready marker was written
-	// less than the settle period ago, so the harness may still be mounting
-	// its input and delivery should settle first even on the first probe.
-	MarkerFresh bool
-	// Settle is the post-marker settle this probe used: line 2's for hook
-	// mode when the init-run file has one, otherwise the caller's.
-	Settle time.Duration
-	// Deadline is line 2's hook-mode deadline; zero when the probe has no
-	// line 2 or is not in hook mode, which keeps the caller's deadline.
-	Deadline time.Duration
-}
-
-// parseReadinessProbe interprets readinessProbeArgv's output.
-//
-// Hook mode is ready when the tmux session exists and the ready marker holds
-// the init-run nonce; a marker from an earlier run (another nonce) does not
-// count, and there is no session-age fallback. Settle mode, or no valid
-// init-run file (an older image), is ready when the session exists and is
-// at least settleFallback old. In hook mode, MarkerFresh is set when the
-// marker's mtime is less than settle before the container's current time.
-//
-// When the init-run file has a line 2 (the ready spec init wrote), its
-// values replace the caller's: the settle is the session age in settle mode
-// and the post-marker settle in hook mode, and the hook deadline is
-// returned in Deadline. Without a line 2 (an older image) the caller's
-// timings apply, as before.
 func parseReadinessProbe(out string, settleFallback, settle time.Duration) readinessProbe {
-	fields := map[string]string{}
-	for _, line := range strings.Split(out, "\n") {
-		if key, val, ok := strings.Cut(strings.TrimRight(line, "\r"), "="); ok {
-			if _, seen := fields[key]; !seen {
-				fields[key] = val
-			}
-		}
-	}
-
-	res := readinessProbe{Mode: readyModeNoInitRun}
-	if run, ok := state.ParseInitRunSpec(fields["initrun"] + "\n" + fields["initspec"]); ok {
-		res.Mode, res.Nonce = run.Mode, run.Nonce
-		if run.HasSpec {
-			if run.Mode == state.ReadyModeHook {
-				settle = run.Spec.Settle
-				res.Deadline = run.Spec.Timeout
-			} else {
-				settleFallback = run.Spec.Settle
-			}
-		}
-	}
-	res.Settle = settle
-
-	created, err := strconv.ParseInt(strings.TrimSpace(fields["session"]), 10, 64)
-	if err != nil || created <= 0 {
-		res.Reason = "tmux session not found"
-		return res
-	}
-
-	if res.Mode == state.ReadyModeHook {
-		marker, ok := state.ParseReadyMarker(fields["ready"])
-		switch {
-		case !ok:
-			res.Reason = "ready marker missing"
-		case marker != res.Nonce:
-			res.Reason = "ready marker from another run"
-		default:
-			res.Ready = true
-			now, nerr := strconv.ParseInt(strings.TrimSpace(fields["now"]), 10, 64)
-			mtime, merr := strconv.ParseInt(strings.TrimSpace(fields["readymtime"]), 10, 64)
-			if nerr == nil && merr == nil && time.Duration(now-mtime)*time.Second < settle {
-				res.MarkerFresh = true
-			}
-		}
-		return res
-	}
-
-	now, err := strconv.ParseInt(strings.TrimSpace(fields["now"]), 10, 64)
-	if err != nil {
-		res.Reason = "container time unavailable"
-		return res
-	}
-	if age := time.Duration(now-created) * time.Second; age < settleFallback {
-		res.Reason = fmt.Sprintf("session younger than %s", settleFallback)
-		return res
-	}
-	res.Ready = true
-	return res
+	return tmuxdeliver.ParseProbe(out, settleFallback, settle)
 }
 
 // waitHarnessReady waits until the agent's harness is ready to read a pasted

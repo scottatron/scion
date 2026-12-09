@@ -43,6 +43,7 @@ type harnessRotator struct {
 	resetReady    func() error
 	beginRotation func() error
 	endRotation   func() error
+	acquireLock   func(context.Context) (func(), error)
 	pollInterval  time.Duration
 	maxWait       time.Duration
 }
@@ -65,6 +66,7 @@ func (r *harnessRotator) RotateGitHubToken(ctx context.Context) (retErr error) {
 	if r.resumeCmd == "" {
 		return nil
 	}
+	timedOut := false
 	if r.isIdle != nil {
 		interval := r.pollInterval
 		if interval <= 0 {
@@ -85,10 +87,21 @@ func (r *harnessRotator) RotateGitHubToken(ctx context.Context) (retErr error) {
 					return ctx.Err()
 				}
 				// A busy status must never block token rotation forever.
+				timedOut = true
 			case <-timer.C:
 				continue
 			}
 			break
+		}
+	}
+	if r.acquireLock != nil {
+		unlock, err := r.acquireLock(ctx)
+		if err != nil {
+			return fmt.Errorf("acquiring delivery lock: %w", err)
+		}
+		defer unlock()
+		if !timedOut && r.isIdle != nil && !r.isIdle() {
+			return fmt.Errorf("harness became busy while waiting for delivery lock")
 		}
 	}
 	for _, name := range githubTokenEnvVars {

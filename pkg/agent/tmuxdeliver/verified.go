@@ -128,6 +128,11 @@ type VerifiedOptions struct {
 	Sleep func(ctx context.Context, d time.Duration) bool
 }
 
+// AcquireDeliverLock serializes harness rotation with delivery across processes.
+func AcquireDeliverLock(ctx context.Context, path string, uid, gid int) (func(), error) {
+	return acquireDeliverLock(ctx, path, uid, gid, time.Time{}, time.Now, sleepCtx)
+}
+
 const (
 	defaultVerifiedReadyPoll   = 100 * time.Millisecond
 	defaultVerifiedConfirmPoll = 50 * time.Millisecond
@@ -330,6 +335,19 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 			}
 			res.Stage = StageReady
 			return res
+		}
+		if raw, ok := ReadRegularFileBounded(initRunPath, maxReadFileBytes); ok {
+			if run, valid := state.ParseInitRunSpec(raw); valid && run.Nonce != nonce {
+				unlock()
+				if pastedAttempts > 0 {
+					res.Attempts = pastedAttempts
+					res.Outcome = OutcomeUnconfirmed
+				} else {
+					res.Outcome = OutcomeNotReadyTimeout
+				}
+				res.Stage = StageReady
+				return res
+			}
 		}
 
 		// 3. Snapshot confirm counter & busy state before pasting.

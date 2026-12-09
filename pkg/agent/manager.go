@@ -1698,13 +1698,10 @@ func (m *AgentManager) deliverResolved(ctx context.Context, agent *api.AgentInfo
 		return &finalDeliveryError{Err: fmt.Errorf("harness delivery capabilities probe failed (%w): %w", ErrHarnessNotReady, ErrAwaitingSession)}
 	}
 	if probe.status == deliverProbeSupported {
-		// For verify=hook, readiness waits in-container (never pass
-		// --no-ready-wait). For verify=none (or older images omitting
-		// resolved_verify), the broker already ran waitHarnessReady outside
-		// injectionLock when d.readyWanted was true, and must not wait when
-		// d.readyWanted is false (MessageBuffer.Close flushes, interrupts),
-		// so pass --no-ready-wait.
-		noReadyWait := !probe.isVerifyHook()
+		// Buffered delivery also waits in-container: rotation may have occurred
+		// after the broker's readiness probe. Interrupts and close flushes
+		// retain their non-waiting behavior for verify=none.
+		noReadyWait := !probe.isVerifyHook() && !d.readyWanted
 		res, execStatus, toolErr := m.deliverViaSciontool(ctx, agent.ContainerID, req, d.messageIDs, noReadyWait)
 		if execStatus == deliverExecOK {
 			switch res.Outcome {

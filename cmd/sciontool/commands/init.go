@@ -31,6 +31,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/messages"
 	"github.com/GoogleCloudPlatform/scion/pkg/provision"
@@ -1852,6 +1853,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 			rotator.resetReady = func() error {
 				_, err := writeInitRunFile(readySpec)
 				return err
+			}
+			rotator.acquireLock = func(ctx context.Context) (func(), error) {
+				return tmuxdeliver.AcquireDeliverLock(ctx, state.HarnessDeliverLockFile, targetUID, targetGID)
 			}
 			rotator.beginRotation = func() error { return writeFileAtomicNoFollow(state.HarnessRotationFile, []byte("rotating\n"), 0o644) }
 			rotator.endRotation = func() error { return removeNoFollow(state.HarnessRotationFile) }
