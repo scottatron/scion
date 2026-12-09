@@ -330,13 +330,17 @@ type failOnceGitHubRotator struct {
 	releaseSecond chan struct{}
 }
 
-func (r *failOnceGitHubRotator) RotateGitHubToken(context.Context) error {
+func (r *failOnceGitHubRotator) RotateGitHubToken(ctx context.Context) error {
 	if r.calls.Add(1) == 1 {
 		return fmt.Errorf("transient tmux failure")
 	}
 	close(r.secondStarted)
-	<-r.releaseSecond
-	return nil
+	select {
+	case <-r.releaseSecond:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func TestGitHubSync_RotationFailureRetriesWithoutCommittingOrClearingDisconnected(t *testing.T) {
