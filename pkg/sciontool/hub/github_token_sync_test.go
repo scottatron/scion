@@ -380,7 +380,10 @@ func TestGitHubSync_RotationFailureRetriesWithoutCommittingOrClearingDisconnecte
 	assert.EqualValues(t, 1, syn.LocalGeneration(), "generation must remain uncommitted while retry rotation is in flight")
 	assert.Contains(t, strings.Join(act.snapshot(), "|"), string(state.ActivityGitHubAuthRequired), "activity cleared before retry succeeded")
 	close(rot.releaseSecond)
-	require.Eventually(t, func() bool { return syn.LocalGeneration() == 3 && act.snapshot()[len(act.snapshot())-1] == "|" }, 3*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool {
+		snapshot := act.snapshot()
+		return syn.LocalGeneration() == 3 && len(snapshot) > 0 && snapshot[len(snapshot)-1] == "|"
+	}, 3*time.Second, 10*time.Millisecond)
 	assert.EqualValues(t, 2, rot.calls.Load())
 }
 
