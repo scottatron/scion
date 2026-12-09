@@ -1187,6 +1187,15 @@ func RunInit(args []string, opts InitRunOptions) int {
 			log.Error("Failed to stage initial GitHub token before pre-start hooks: %v", err)
 		} else {
 			log.Info("Staged initial GitHub token before pre-start hooks")
+			// The credential helper rejects a token without a valid companion
+			// expiry file, so stage the supplied expiry alongside it.
+			if expiryStr := os.Getenv(hub.EnvGitHubTokenExpiry); expiryStr != "" {
+				if expiry, perr := parseGitHubTokenExpiry(expiryStr); perr != nil {
+					log.Error("Failed to parse GitHub token expiry %q for pre-start staging: %v", expiryStr, perr)
+				} else if err := hub.WriteGitHubTokenExpiry(hub.GitHubTokenPath(), expiry, targetUID, targetGID); err != nil {
+					log.Error("Failed to stage initial GitHub token expiry before pre-start hooks: %v", err)
+				}
+			}
 		}
 	}
 
@@ -1892,10 +1901,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 			// Parse initial token expiry to schedule first refresh
 			expiryStr := os.Getenv(hub.EnvGitHubTokenExpiry)
 			if expiryStr != "" {
-				ghTokenExpiry, err := time.Parse("2006-01-02T15:04:05Z", expiryStr)
-				if err != nil {
-					ghTokenExpiry, err = time.Parse(time.RFC3339, expiryStr)
-				}
+				ghTokenExpiry, err := parseGitHubTokenExpiry(expiryStr)
 				if err != nil {
 					log.Error("Failed to parse GitHub token expiry %q: %v", expiryStr, err)
 				} else {
@@ -5695,4 +5701,12 @@ func userModeGitIdentity() *hub.GitHubGitIdentity {
 		return nil
 	}
 	return &hub.GitHubGitIdentity{Name: name, Email: email}
+}
+
+func parseGitHubTokenExpiry(s string) (time.Time, error) {
+	t, err := time.Parse("2006-01-02T15:04:05Z", s)
+	if err != nil {
+		t, err = time.Parse(time.RFC3339, s)
+	}
+	return t, err
 }
