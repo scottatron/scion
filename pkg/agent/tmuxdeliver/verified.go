@@ -367,7 +367,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 		if skipReadyWait && !opts.Interrupt {
 			if _, err := os.Lstat(rotationBoundPath); err == nil || !os.IsNotExist(err) {
 				ready, _ := waitReadyInContainer(ctx, opts.Runner, spec, "revalidate", now(), initRunPath, readyMarkerPath, readyTimedOutPath, opts.FileOwnerUID, opts.FileOwnerGID, readyPoll, now, sleep)
-				if !ready && !(nonce != "" && opts.ReadyTimeoutNonce == nonce) {
+				if !ready && (nonce == "" || opts.ReadyTimeoutNonce != nonce) {
 					unlock()
 					res.Outcome, res.Stage = OutcomeNotReadyTimeout, StageReady
 					return res
