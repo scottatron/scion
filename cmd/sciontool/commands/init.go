@@ -1497,6 +1497,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 	// message. Failure only means the runtime falls back to its session-age
 	// check, so it is not fatal.
 	readySpec := hooks.LoadReadySpec(os.Getenv)
+	if err := removeNoFollow(state.HarnessRotationFile); err != nil {
+		log.Warn("Harness readiness: removing stale rotation gate: %v", err)
+	}
 	readyNonce, err := writeInitRunFile(readySpec)
 	if err != nil {
 		log.Warn("Harness readiness: writing init-run file: %v", err)
@@ -1846,6 +1849,12 @@ func RunInit(args []string, opts InitRunOptions) int {
 				activity := statusHandler.CurrentActivity()
 				return activity == state.ActivityIdle || activity == state.ActivityWaitingForInput || activity == state.ActivityGitHubAuthRequired
 			})
+			rotator.resetReady = func() error {
+				_, err := writeInitRunFile(readySpec)
+				return err
+			}
+			rotator.beginRotation = func() error { return writeFileAtomicNoFollow(state.HarnessRotationFile, []byte("rotating\n"), 0o644) }
+			rotator.endRotation = func() error { return removeNoFollow(state.HarnessRotationFile) }
 
 			if id := userModeGitIdentity(); userTokenMode && id != nil {
 				if err := hub.SyncGitIdentity(filepath.Join(agentHome, ".gitconfig"), id, targetUID, targetGID); err != nil {

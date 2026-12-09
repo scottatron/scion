@@ -55,9 +55,9 @@ const readinessFileMaxBytes = 256
 // promptEventsFileMaxBytes bounds reads of HarnessPromptEventsFile.
 const promptEventsFileMaxBytes = 1024
 
-// writeInitRunFile starts a new readiness run: it removes any init-run file,
-// ready marker, and prompt-events file left by an earlier run, then atomically
-// writes a new init-run file with a fresh nonce and the harness's ready spec
+// writeInitRunFile starts a new readiness run: it removes the ready marker
+// and prompt-events file left by an earlier run, then atomically replaces
+// the init-run file with a fresh nonce and the harness's ready spec
 // (line 1 the mode, line 2 the spec; see state.FormatInitRunSpec). It returns
 // the nonce. Removing the stale marker first means a marker from the previous
 // run can never satisfy the runtime's readiness check.
@@ -70,7 +70,7 @@ const promptEventsFileMaxBytes = 1024
 // its own ready marker. That only affects message delivery timing for that
 // agent's own harness.
 func writeInitRunFile(spec api.ReadySpec) (string, error) {
-	for _, p := range []string{harnessReadyFilePath, initRunFilePath, promptEventsFilePath, readyTimedOutFilePath} {
+	for _, p := range []string{harnessReadyFilePath, promptEventsFilePath, readyTimedOutFilePath} {
 		if err := removeNoFollow(p); err != nil {
 			log.Warn("Harness readiness: removing stale %s: %v", p, err)
 		}
@@ -131,6 +131,9 @@ var recordPromptEventFn = recordPromptEvent
 // run that raced init's cleanup), and a stale marker left in place would
 // hold delivery until the deadline.
 func markHarnessReady(ev *hooks.Event) {
+	if _, err := os.Lstat(state.HarnessRotationFile); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return
+	}
 	if !hooks.IsReadinessEvent(ev) {
 		return
 	}

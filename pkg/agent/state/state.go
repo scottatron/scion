@@ -64,6 +64,9 @@ const HarnessInitRunFile = "/tmp/scion-init-run"
 // HarnessInitRunFile. A marker whose nonce differs belongs to an earlier run.
 const HarnessReadyFile = "/tmp/scion-harness-ready"
 
+// HarnessRotationFile gates delivery and readiness hooks during pane replacement.
+const HarnessRotationFile = "/tmp/scion-harness-rotating"
+
 // Harness readiness modes recorded in HarnessInitRunFile.
 const (
 	// ReadyModeHook means the harness reports readiness through its hooks:

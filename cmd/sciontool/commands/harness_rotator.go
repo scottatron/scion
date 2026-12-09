@@ -24,7 +24,6 @@ import (
 	"time"
 
 	state "github.com/GoogleCloudPlatform/scion/pkg/agent/state"
-	"gopkg.in/yaml.v3"
 )
 
 const (
@@ -36,13 +35,16 @@ const (
 // process in its existing tmux pane, allowing the wrapper to read the fresh
 // token file and continue the current conversation.
 type harnessRotator struct {
-	uid, gid     int
-	tmux         tmuxRunFunc
-	resumeCmd    string
-	staticEnv    map[string]string
-	isIdle       func() bool
-	pollInterval time.Duration
-	maxWait      time.Duration
+	uid, gid      int
+	tmux          tmuxRunFunc
+	resumeCmd     string
+	staticEnv     map[string]string
+	isIdle        func() bool
+	resetReady    func() error
+	beginRotation func() error
+	endRotation   func() error
+	pollInterval  time.Duration
+	maxWait       time.Duration
 }
 
 func newHarnessRotator(uid, gid int, resumeCmd string, envOverlay map[string]string, isIdle func() bool) *harnessRotator {
@@ -59,7 +61,7 @@ func newHarnessRotator(uid, gid int, resumeCmd string, envOverlay map[string]str
 	}
 }
 
-func (r *harnessRotator) RotateGitHubToken(ctx context.Context) error {
+func (r *harnessRotator) RotateGitHubToken(ctx context.Context) (retErr error) {
 	if r.resumeCmd == "" {
 		return nil
 	}
@@ -106,7 +108,29 @@ func (r *harnessRotator) RotateGitHubToken(ctx context.Context) error {
 			}
 		}
 	}
-	out, err := r.tmux(ctx, r.uid, r.gid, "respawn-pane", "-k", "-t", harnessPaneTarget, r.resumeCmd)
+	if r.beginRotation != nil {
+		if err := r.beginRotation(); err != nil {
+			return fmt.Errorf("gating harness rotation: %w", err)
+		}
+		defer func() {
+			if err := r.endRotation(); err != nil && retErr == nil {
+				retErr = fmt.Errorf("clearing rotation gate: %w", err)
+			}
+		}()
+	}
+	out, err := r.tmux(ctx, r.uid, r.gid, "set-option", "-t", harnessSessionName, "@scion_harness_started", fmt.Sprint(time.Now().Unix()))
+	if err != nil {
+		if isMissingPaneOutput(out) {
+			return nil
+		}
+		return fmt.Errorf("resetting harness launch time: %w", err)
+	}
+	if r.resetReady != nil {
+		if err := r.resetReady(); err != nil {
+			return fmt.Errorf("resetting harness readiness: %w", err)
+		}
+	}
+	out, err = r.tmux(ctx, r.uid, r.gid, "respawn-pane", "-k", "-t", harnessPaneTarget, r.resumeCmd)
 	if err != nil {
 		if isMissingPaneOutput(out) {
 			return nil
@@ -339,8 +363,7 @@ func readSingleQuotedContent(s string) (string, string, bool) {
 	return "", s, false
 }
 
-// harnessResumeCommand reads staged config and prefers the effective launch
-// argv. Config base is the fallback for runtimes without the tmux wrapper.
+// harnessResumeCommand uses only the broker-staged, task-free resume argv.
 func harnessResumeCommand(agentHome string, rawChildArgs []string) string {
 	if isNoAuthChildCommand(rawChildArgs) {
 		return ""
@@ -358,35 +381,12 @@ func harnessResumeCommand(agentHome string, rawChildArgs []string) string {
 			return wrapHarnessResumeCommand(strings.Join(quoted, " "))
 		}
 	}
-	path := filepath.Join(agentHome, ".scion", "harness", "config.yaml")
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return ""
-	}
-	var cfg struct {
-		Command struct {
-			Base       []string `yaml:"base"`
-			ResumeFlag string   `yaml:"resume_flag"`
-			TaskFlag   string   `yaml:"task_flag"`
-		} `yaml:"command"`
-	}
-	if yaml.Unmarshal(data, &cfg) != nil || cfg.Command.ResumeFlag == "" {
-		return ""
-	}
-	cmdArgs := cfg.Command.Base
-	if line, ok := extractHarnessCommandLine(rawChildArgs); ok {
-		if parsed, valid := parseShellWords(line); valid && len(parsed) > 0 {
-			cmdArgs = parsed
-		}
-	}
-	if len(cmdArgs) == 0 {
-		return ""
-	}
-	cmdLine := buildHarnessResumeCommand(cmdArgs, cfg.Command.ResumeFlag, cfg.Command.TaskFlag)
-	return wrapHarnessResumeCommand(cmdLine)
+	// Without broker-staged task-free argv, replaying the launch command can
+	// resubmit a task or interpret a shell program as arguments.
+	return ""
 }
 
 func wrapHarnessResumeCommand(cmdLine string) string {
-	wrapper := cmdLine + "; scion_hrc=$?; (umask 077; tmux capture-pane -p -J -S -40 -t " + `"$TMUX_PANE"` + " > " + state.HarnessTailFile + ") 2>/dev/null; echo $scion_hrc > " + state.HarnessExitCodeFile
+	wrapper := "while [ -e " + state.HarnessRotationFile + " ]; do sleep 0.1; done; " + cmdLine + "; scion_hrc=$?; (umask 077; tmux capture-pane -p -J -S -40 -t " + `"$TMUX_PANE"` + " > " + state.HarnessTailFile + ") 2>/dev/null; echo $scion_hrc > " + state.HarnessExitCodeFile
 	return "sh -c " + shellQuoteSingle(wrapper)
 }

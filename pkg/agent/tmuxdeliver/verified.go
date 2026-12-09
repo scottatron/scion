@@ -135,7 +135,7 @@ const (
 )
 
 var (
-	sessionCreatedArgv = []string{"tmux", "display-message", "-p", "-t", "scion:", "#{session_created}"}
+	sessionCreatedArgv = []string{"tmux", "display-message", "-p", "-t", "scion:", "#{?@scion_harness_started,#{@scion_harness_started},#{session_created}}"}
 	hasSessionArgv     = []string{"tmux", "has-session", "-t", "scion"}
 	capturePaneArgv    = []string{"tmux", "capture-pane", "-p", "-t", Target}
 )
@@ -316,6 +316,19 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 			res.Outcome = OutcomePasteFailed
 			res.Stage = StageLock
 			res.Err = lockErr
+			return res
+		}
+		// Rotation may have begun after the readiness probe. Never fall back
+		// to a blind paste while the pane is being replaced.
+		if _, err := os.Lstat(state.HarnessRotationFile); err == nil || !os.IsNotExist(err) {
+			unlock()
+			if pastedAttempts > 0 {
+				res.Attempts = pastedAttempts
+				res.Outcome = OutcomeUnconfirmed
+			} else {
+				res.Outcome = OutcomeNotReadyTimeout
+			}
+			res.Stage = StageReady
 			return res
 		}
 
@@ -555,12 +568,19 @@ func waitReadyInContainer(
 	}
 
 	for {
-		// Re-read init-run file if we didn't have a nonce yet.
-		if nonce == "" {
-			if raw, ok := ReadRegularFileBounded(initRunPath, maxReadFileBytes); ok {
-				if run, parsed := state.ParseInitRunSpec(raw); parsed {
-					nonce = run.Nonce
-				}
+		if _, err := os.Lstat(state.HarnessRotationFile); err == nil || !os.IsNotExist(err) {
+			if !sleep(ctx, min(pollInterval, deadline.Sub(now()))) {
+				return false, nonce
+			}
+			if !now().Before(deadline) {
+				return false, nonce
+			}
+			continue
+		}
+		// A rotation can replace the readiness run while delivery is waiting.
+		if raw, ok := ReadRegularFileBounded(initRunPath, maxReadFileBytes); ok {
+			if run, parsed := state.ParseInitRunSpec(raw); parsed {
+				nonce = run.Nonce
 			}
 		}
 

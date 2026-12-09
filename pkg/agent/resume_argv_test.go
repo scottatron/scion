@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agentplugin"
+	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/config"
 	"github.com/GoogleCloudPlatform/scion/pkg/harness"
 )
@@ -118,5 +119,17 @@ func TestStageHarnessResumeArgv(t *testing.T) {
 				t.Errorf("staged mode = %04o, want 0600", info.Mode().Perm())
 			}
 		})
+	}
+}
+
+func TestResumeArgumentsExcludeTopLevelTask(t *testing.T) {
+	cfg := &api.ScionConfig{TaskFlag: "--prompt", CommandArgs: []string{"--verbose"}}
+	_, launch := resolveBaseCommandInputs(cfg, nil, "one-shot task")
+	_, resume := resolveBaseCommandInputs(cfg, nil, "")
+	if !reflect.DeepEqual(launch, []string{"--verbose", "--prompt", "one-shot task"}) {
+		t.Fatalf("launch args = %q", launch)
+	}
+	if got := modelCommandArgs("opus", resume); !reflect.DeepEqual(got, []string{"--model", "opus", "--verbose"}) {
+		t.Fatalf("resume args = %q", got)
 	}
 }
