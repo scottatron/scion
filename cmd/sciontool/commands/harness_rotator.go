@@ -35,12 +35,19 @@ const (
 // process in its existing tmux pane, allowing the wrapper to read the fresh
 // token file and continue the current conversation.
 type harnessRotator struct {
-	uid, gid         int
-	tmux             tmuxRunFunc
-	resumeCmd        string
-	staticEnv        map[string]string
-	isIdle           func() bool
-	resetReady       func() (string, error)
+	uid, gid   int
+	tmux       tmuxRunFunc
+	resumeCmd  string
+	staticEnv  map[string]string
+	isIdle     func() bool
+	resetReady func() (string, error)
+	// prepareRespawn runs before the pane is respawned, so the replacement's
+	// session-start hook sees a promptless launch. Skipped when the harness
+	// was still busy at the wait limit, to keep real work's activity.
+	prepareRespawn func()
+	// afterRespawn runs once the pane is respawned, with the replacement's
+	// init-run nonce, to watch its readiness.
+	afterRespawn     func(nonce string)
 	beginRotation    func() error
 	endRotation      func() error
 	acquireLock      func(context.Context) (func(), error)
@@ -146,8 +153,10 @@ func (r *harnessRotator) RotateGitHubToken(ctx context.Context) (retErr error) {
 		}
 		return fmt.Errorf("resetting harness launch time: %w", err)
 	}
+	nonce := ""
 	if r.resetReady != nil {
-		nonce, err := r.resetReady()
+		var err error
+		nonce, err = r.resetReady()
 		if err != nil {
 			return fmt.Errorf("resetting harness readiness: %w", err)
 		}
@@ -156,12 +165,29 @@ func (r *harnessRotator) RotateGitHubToken(ctx context.Context) (retErr error) {
 			return fmt.Errorf("setting harness run nonce: %w (%s)", err, out)
 		}
 	}
+	// The replacement resumes the conversation without a prompt, whatever
+	// the original launch carried.
+	for _, scope := range [][]string{{"-g"}, {"-t", harnessSessionName}} {
+		args := append(append([]string{"set-environment"}, scope...), "-u", envInitialTask)
+		if out, err := r.tmux(ctx, r.uid, r.gid, args...); err != nil {
+			if isMissingPaneOutput(out) {
+				return nil
+			}
+			return fmt.Errorf("clearing %s in tmux environment: %w", envInitialTask, err)
+		}
+	}
+	if r.prepareRespawn != nil && !timedOut {
+		r.prepareRespawn()
+	}
 	out, err = r.tmux(ctx, r.uid, r.gid, "respawn-pane", "-k", "-t", harnessPaneTarget, r.resumeCmd)
 	if err != nil {
 		if isMissingPaneOutput(out) {
 			return nil
 		}
 		return fmt.Errorf("respawning harness pane: %w", err)
+	}
+	if r.afterRespawn != nil && nonce != "" {
+		r.afterRespawn(nonce)
 	}
 	return nil
 }

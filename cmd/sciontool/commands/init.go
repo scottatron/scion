@@ -1868,6 +1868,28 @@ func RunInit(args []string, opts InitRunOptions) int {
 				}
 				return writeInitRunFile(readySpec)
 			}
+			// The respawned harness resumes without a prompt. Put an idle-like
+			// activity back to initializing so its session-start hook leaves it
+			// there, then let a watcher for the new nonce move it to idle.
+			rotator.prepareRespawn = func() {
+				for _, from := range []state.Activity{state.ActivityIdle, state.ActivityWaitingForInput, state.ActivityGitHubAuthRequired} {
+					if swapped, err := statusHandler.ReplaceActivityIf(from, state.ActivityInitializing); err != nil {
+						log.Error("Failed to reset activity before harness respawn: %v", err)
+					} else if swapped {
+						return
+					}
+				}
+			}
+			rotator.afterRespawn = func(nonce string) {
+				if readyWatchCtx == nil {
+					return
+				}
+				cfg := readyCfg
+				cfg.Nonce = nonce
+				cfg.HasInitialTask = false
+				cfg.Start = time.Now()
+				go watchHarnessReady(readyWatchCtx, cfg)
+			}
 			rotator.acquireLock = func(ctx context.Context) (func(), error) {
 				return tmuxdeliver.AcquireDeliverLock(ctx, state.HarnessDeliverLockFile, targetUID, targetGID)
 			}

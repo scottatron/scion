@@ -51,6 +51,8 @@ func TestHarnessRotator(t *testing.T) {
 		r.beginRotation = func() error { calls = append(calls, "gate"); return nil }
 		r.endRotation = func() error { calls = append(calls, "ungate"); return nil }
 		r.resetReady = func() (string, error) { calls = append(calls, "reset"); return "run-nonce", nil }
+		r.prepareRespawn = func() { calls = append(calls, "prepare") }
+		r.afterRespawn = func(nonce string) { calls = append(calls, "after:"+nonce) }
 		r.tmux = func(_ context.Context, _, _ int, args ...string) ([]byte, error) {
 			calls = append(calls, args[0])
 			return nil, nil
@@ -58,7 +60,8 @@ func TestHarnessRotator(t *testing.T) {
 		if err := r.RotateGitHubToken(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(calls[len(calls)-6:], []string{"gate", "set-option", "reset", "set-environment", "respawn-pane", "ungate"}) {
+		want := []string{"gate", "set-option", "reset", "set-environment", "set-environment", "set-environment", "prepare", "respawn-pane", "after:run-nonce", "ungate"}
+		if !reflect.DeepEqual(calls[len(calls)-len(want):], want) {
 			t.Fatalf("rotation order: %v", calls)
 		}
 	})
@@ -85,16 +88,21 @@ func TestHarnessRotator(t *testing.T) {
 		if err := r.RotateGitHubToken(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if len(calls) != len(githubTokenEnvVars)*2+2 {
+		if len(calls) != len(githubTokenEnvVars)*2+4 {
 			t.Fatalf("got %d tmux calls: %v", len(calls), calls)
 		}
-		for i, c := range calls[:len(calls)-2] {
+		for i, c := range calls[:len(githubTokenEnvVars)*2] {
 			if c[0] != "set-environment" || c[len(c)-2] != "-u" || c[len(c)-1] != githubTokenEnvVars[i/2] {
 				t.Fatalf("call %d did not clear expected token: %v", i, c)
 			}
 		}
-		if calls[len(calls)-2][0] != "set-option" {
+		if calls[len(calls)-4][0] != "set-option" {
 			t.Fatal("missing fresh launch time")
+		}
+		for _, c := range calls[len(calls)-3 : len(calls)-1] {
+			if c[0] != "set-environment" || c[len(c)-2] != "-u" || c[len(c)-1] != envInitialTask {
+				t.Fatalf("respawn must clear the initial-task marker: %v", c)
+			}
 		}
 		last := calls[len(calls)-1]
 		if !reflect.DeepEqual(last[:4], []string{"respawn-pane", "-k", "-t", harnessPaneTarget}) || last[4] != r.resumeCmd {
