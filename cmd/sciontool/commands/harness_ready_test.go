@@ -158,6 +158,29 @@ func TestMarkHarnessReadyRequiresOriginAfterRotation(t *testing.T) {
 	assert.Equal(t, nonce, got)
 }
 
+func TestPromptEventsRequireOriginAfterRotation(t *testing.T) {
+	dir := t.TempDir()
+	useReadinessPaths(t, dir)
+	oldEvents := promptEventsFilePath
+	promptEventsFilePath = filepath.Join(dir, "events")
+	t.Cleanup(func() { promptEventsFilePath = oldEvents })
+	nonce, err := writeInitRunFile(hookSpec)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(harnessRunBoundPath, []byte("bound"), 0o644))
+	t.Setenv(state.HarnessRunNonceEnv, "old-run")
+	recordPromptEvent(&hooks.Event{Name: hooks.EventPromptSubmit})
+	_, err = os.Stat(promptEventsFilePath)
+	assert.True(t, os.IsNotExist(err), "old harness must not confirm replacement delivery")
+	t.Setenv(state.HarnessRunNonceEnv, nonce)
+	recordPromptEvent(&hooks.Event{Name: hooks.EventPromptSubmit})
+	raw, err := os.ReadFile(promptEventsFilePath)
+	require.NoError(t, err)
+	var event state.PromptEvents
+	require.NoError(t, json.Unmarshal(raw, &event))
+	assert.Equal(t, nonce, event.Nonce)
+	assert.EqualValues(t, 1, event.Seq)
+}
+
 func TestWriteInitRunFile_SymlinkedDirectoryRefused(t *testing.T) {
 	base := t.TempDir()
 	realDir := filepath.Join(base, "realDir")

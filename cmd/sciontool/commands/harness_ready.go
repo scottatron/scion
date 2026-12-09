@@ -135,57 +135,70 @@ var recordPromptEventFn = recordPromptEvent
 // run that raced init's cleanup), and a stale marker left in place would
 // hold delivery until the deadline.
 func markHarnessReady(ev *hooks.Event) {
-	if _, err := os.Lstat(state.HarnessRotationFile); err == nil || !errors.Is(err, os.ErrNotExist) {
-		return
-	}
 	if !hooks.IsReadinessEvent(ev) {
 		return
+	}
+	// Claude auto-compaction fires a mid-turn SessionStart with source=compact
+	// (P0 Claude probe). Ignore it so it is never treated as a fresh boot.
+	if ev != nil && ev.Name == hooks.EventSessionStart && isCompactSessionStart(ev) {
+		return
+	}
+	nonce, unlock, ok := lockCurrentHarnessRun()
+	if !ok {
+		return
+	}
+	defer unlock()
+	if existing, err := dirfd.ReadFileNoFollow(harnessReadyFilePath, readinessFileMaxBytes); err == nil {
+		if got, ok := state.ParseReadyMarker(string(existing)); ok && got == nonce {
+			return
+		}
+	}
+	if err := writeFileAtomicNoFollow(harnessReadyFilePath, []byte(state.FormatReadyMarkerAt(nonce, readyNowFn())), readinessFileMode); err != nil {
+		log.Debug("harness ready marker: write: %v", err)
+	}
+}
+
+// lockCurrentHarnessRun binds a hook to its originating run while rotation
+// cannot replace that run or its readiness and prompt-event files.
+func lockCurrentHarnessRun() (string, func(), bool) {
+	if _, err := os.Lstat(state.HarnessRotationFile); err == nil || !errors.Is(err, os.ErrNotExist) {
+		return "", nil, false
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 	defer cancel()
 	unlock, err := tmuxdeliver.AcquireDeliverLock(ctx, harnessReadyLockPath, 0, 0)
 	if err != nil {
-		return
-	}
-	defer unlock()
-	// Claude auto-compaction fires a mid-turn SessionStart with source=compact
-	// (P0 Claude probe). Ignore it so it is never treated as a fresh boot.
-	if ev != nil && ev.Name == hooks.EventSessionStart && isCompactSessionStart(ev) {
-		return
+		return "", nil, false
 	}
 	data, err := dirfd.ReadFileNoFollow(initRunFilePath, readinessFileMaxBytes)
 	if err != nil {
 		if !errors.Is(err, os.ErrNotExist) {
 			log.Debug("harness ready marker: reading init-run file: %v", err)
 		}
-		return
+		unlock()
+		return "", nil, false
 	}
 	run, ok := state.ParseInitRunSpec(string(data))
 	if !ok {
 		log.Debug("harness ready marker: init-run file is not well formed")
-		return
+		unlock()
+		return "", nil, false
 	}
 	if _, err := os.Lstat(harnessRunBoundPath); err == nil || !errors.Is(err, os.ErrNotExist) {
 		if os.Getenv(state.HarnessRunNonceEnv) != run.Nonce {
-			return
+			unlock()
+			return "", nil, false
 		}
 	}
-	if existing, err := dirfd.ReadFileNoFollow(harnessReadyFilePath, readinessFileMaxBytes); err == nil {
-		if got, ok := state.ParseReadyMarker(string(existing)); ok && got == run.Nonce {
-			return
-		}
-	}
-	if err := writeFileAtomicNoFollow(harnessReadyFilePath, []byte(state.FormatReadyMarkerAt(run.Nonce, readyNowFn())), readinessFileMode); err != nil {
-		log.Debug("harness ready marker: write: %v", err)
-	}
+	return run.Nonce, unlock, true
 }
 
 // recordPromptEvent updates HarnessPromptEventsFile ({nonce, seq, at_ms, ...})
 // on normalised prompt-submit and model-start events so in-container delivery
 // verification can confirm that the harness accepted a pasted prompt, and
 // tracks the most recent turn/model/tool hook event in LastHook so busy
-// detection can treat an unmatched *-start hook as busy (design §3.3). It
-// never fails or delays the hook.
+// detection can treat an unmatched *-start hook as busy (design §3.3). Its
+// lock wait is bounded and it never fails the hook.
 //
 // For model-start (e.g. Antigravity PreInvocation), continuation invocations
 // within an in-flight turn carry invocationNum >= 1 and must not advance seq
@@ -200,18 +213,11 @@ func recordPromptEvent(ev *hooks.Event) {
 	if !isConfirm && !isLifecycle {
 		return
 	}
-	data, err := dirfd.ReadFileNoFollow(initRunFilePath, readinessFileMaxBytes)
-	if err != nil {
-		if !errors.Is(err, os.ErrNotExist) {
-			log.Debug("prompt events: reading init-run file: %v", err)
-		}
-		return
-	}
-	run, ok := state.ParseInitRunSpec(string(data))
+	nonce, unlockRun, ok := lockCurrentHarnessRun()
 	if !ok {
-		log.Debug("prompt events: init-run file is not well formed")
 		return
 	}
+	defer unlockRun()
 
 	// Serialise concurrent hook read-modify-writes of promptEventsFilePath with
 	// a bounded advisory flock so a lifecycle hook (tool-start/end, model-end)
@@ -223,11 +229,11 @@ func recordPromptEvent(ev *hooks.Event) {
 	var cur state.PromptEvents
 	if existing, err := dirfd.ReadFileNoFollow(promptEventsFilePath, promptEventsFileMaxBytes); err == nil {
 		var parsed state.PromptEvents
-		if jerr := json.Unmarshal(existing, &parsed); jerr == nil && parsed.Nonce == run.Nonce {
+		if jerr := json.Unmarshal(existing, &parsed); jerr == nil && parsed.Nonce == nonce {
 			cur = parsed
 		}
 	}
-	cur.Nonce = run.Nonce
+	cur.Nonce = nonce
 	cur.AtMS = readyNowFn().UnixMilli()
 	if isConfirm {
 		cur.Seq++
