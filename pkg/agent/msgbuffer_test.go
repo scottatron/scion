@@ -396,6 +396,30 @@ func TestMessageBuffer_RetriesTransientFailureBeforeSucceeding(t *testing.T) {
 	}
 }
 
+func TestMessageBuffer_WaitsOutsideDeliveryBeforeNotReadyRetry(t *testing.T) {
+	var attempts, waits atomic.Int32
+	done := make(chan struct{}, 1)
+	buf := NewMessageBuffer(time.Millisecond, func(_, _, _ string, _ bool) error {
+		if attempts.Add(1) == 1 {
+			return ErrHarnessNotReady
+		}
+		done <- struct{}{}
+		return nil
+	})
+	buf.waitReady = func(context.Context, string, string) { waits.Add(1) }
+	tuneFlushRetry(buf, 2, time.Millisecond)
+	defer buf.Close()
+	buf.Send("a", "p", "hello")
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("retry did not complete")
+	}
+	if waits.Load() != 2 || attempts.Load() != 2 {
+		t.Fatalf("waits=%d attempts=%d", waits.Load(), attempts.Load())
+	}
+}
+
 // TestMessageBuffer_GivesUpAfterMaxAttempts covers #1866: retries are
 // bounded — a failure that never clears is reported after maxFlushAttempts,
 // not retried forever.
