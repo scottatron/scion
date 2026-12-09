@@ -357,6 +357,49 @@ func TestDeliverVerified_SkipReadyWaitRunsNoReadinessProbe(t *testing.T) {
 	}
 }
 
+func TestDeliverVerified_RejectsRunChangedWhileWaitingForLock(t *testing.T) {
+	dir := t.TempDir()
+	initPath, lockPath := filepath.Join(dir, "init"), filepath.Join(dir, "lock")
+	oldNonce, newNonce := "0123456789abcdef0123456789abcdef", "abcdef0123456789abcdef0123456789"
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRun(oldNonce, state.ReadyModeHook)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unlock, err := AcquireDeliverLock(context.Background(), lockPath, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if unlock != nil {
+			unlock()
+		}
+	}()
+	blocked := make(chan struct{})
+	proceed := make(chan struct{})
+	var once sync.Once
+	runner := &fakeVerifiedRunner{hasSession: true}
+	done := make(chan Result, 1)
+	go func() {
+		done <- DeliverVerified(context.Background(), VerifiedSpec{Verify: state.DeliveryVerifyNone, SubmitKeys: []string{"Enter"}}, "hello", VerifiedOptions{
+			Runner: runner, SkipReadyWait: true, InitRunPath: initPath, LockPath: lockPath,
+			Sleep: func(ctx context.Context, d time.Duration) bool {
+				once.Do(func() { close(blocked); <-proceed })
+				return sleepCtx(ctx, d)
+			},
+		})
+	}()
+	<-blocked
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRun(newNonce, state.ReadyModeHook)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	unlock()
+	unlock = nil
+	close(proceed)
+	res := <-done
+	if res.Outcome != OutcomeNotReadyTimeout || runner.pasteCount != 0 {
+		t.Fatalf("result=%+v pastes=%d", res, runner.pasteCount)
+	}
+}
+
 func TestDeliverVerified_PromptEventsNonceMismatchIgnored(t *testing.T) {
 	dir := t.TempDir()
 	initPath := filepath.Join(dir, "init-run")

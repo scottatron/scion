@@ -42,6 +42,21 @@ func initRunLines(nonce string, spec api.ReadySpec) (line1, line2 string) {
 	return line1, line2
 }
 
+func TestBrokerReadinessHonorsRotation(t *testing.T) {
+	run, spec := initRunLines(testNonce, api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second})
+	out := probeOutputSpec(1000, 1002, run, spec, "", 0)
+	if got := parseReadinessProbe(out, 8*time.Second, time.Second); got.Ready {
+		t.Fatal("fresh harness reported ready")
+	}
+	if got := parseReadinessProbe(out+"rotating=1\n", 8*time.Second, time.Second); got.Ready || got.Reason != "harness rotating" {
+		t.Fatalf("rotation probe: %+v", got)
+	}
+	script := readinessProbeArgv()[2]
+	if !strings.Contains(script, "@scion_harness_started") || !strings.Contains(script, state.HarnessRotationFile) {
+		t.Fatalf("probe lacks rotation fields: %s", script)
+	}
+}
+
 func TestParseReadinessProbe_UsesLine2Timings(t *testing.T) {
 	marker := strings.TrimSuffix(state.FormatReadyMarker(testNonce), "\n")
 	hook1, hook2 := initRunLines(testNonce, api.ReadySpec{Strategy: state.ReadyStrategyHook, Settle: 3 * time.Second, Timeout: 30 * time.Second})

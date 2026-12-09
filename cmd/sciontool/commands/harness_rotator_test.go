@@ -29,6 +29,22 @@ import (
 )
 
 func TestHarnessRotator(t *testing.T) {
+	t.Run("rechecks idle after locking", func(t *testing.T) {
+		idle := true
+		unlocked := false
+		r := &harnessRotator{resumeCmd: "agent --continue", isIdle: func() bool { return idle }}
+		r.acquireLock = func(context.Context) (func(), error) {
+			idle = false
+			return func() { unlocked = true }, nil
+		}
+		r.tmux = func(context.Context, int, int, ...string) ([]byte, error) {
+			t.Fatal("rotated while busy")
+			return nil, nil
+		}
+		if err := r.RotateGitHubToken(context.Background()); err == nil || !unlocked {
+			t.Fatalf("err=%v unlocked=%v", err, unlocked)
+		}
+	})
 	t.Run("resets readiness before respawning", func(t *testing.T) {
 		var calls []string
 		r := &harnessRotator{resumeCmd: "agent --continue"}
