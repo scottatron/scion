@@ -357,7 +357,7 @@ func TestGitHubSync_RotationFailureRetriesWithoutCommittingOrClearingDisconnecte
 	t.Cleanup(func() { _ = os.RemoveAll(workDir) })
 	ctx, cancel := context.WithCancel(context.Background())
 	done := c.StartGitHubTokenRefresh(ctx, &GitHubTokenRefreshConfig{
-		WaitForKick: true, Syncer: syn, TokenPath: filepath.Join(workDir, "token"), Rotator: rot,
+		WaitForKick: true, Syncer: syn, TokenPath: filepath.Join(workDir, "token"), GitconfigPath: filepath.Join(workDir, "gitconfig"), Rotator: rot,
 		ReportActivity: act.report,
 	})
 	defer func() { cancel(); <-done }()

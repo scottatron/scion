@@ -857,6 +857,8 @@ def provision(ctx: scion_harness.ProvisionContext) -> None:
 
     env: dict[str, str] = {}
     extra: dict[str, Any] | None = {"github_user_oauth": True} if hub_user_oauth else None
+    if hub_user_oauth:
+        env["SCION_COPILOT_GITHUB_USER_OAUTH"] = "1"
     if resolved.method == "api-key" and resolved.env_key and not hub_user_oauth:
         secret = _read_token(ctx, resolved.env_key)
         if not secret:

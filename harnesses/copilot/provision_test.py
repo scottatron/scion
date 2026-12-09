@@ -1826,7 +1826,8 @@ class DockerfileSmokeCheckTests(unittest.TestCase):
                 )
             os.chmod(fake_copilot, 0o755)
             env = dict(os.environ, PATH=bin_dir + os.pathsep + os.environ.get("PATH", ""),
-                       SCION_GITHUB_TOKEN_PATH=token_path, COPILOT_GITHUB_TOKEN="", GITHUB_TOKEN="")
+                       SCION_GITHUB_TOKEN_PATH=token_path, SCION_COPILOT_GITHUB_USER_OAUTH="1",
+                       COPILOT_GITHUB_TOKEN="", GITHUB_TOKEN="")
 
             with open(token_path, "w", encoding="utf-8") as f:
                 f.write("  " + "gh" + "u_" + "placeholder_rotating_token  ")
@@ -1836,6 +1837,13 @@ class DockerfileSmokeCheckTests(unittest.TestCase):
                 recorded = json.load(f)
             self.assertEqual(recorded["token"], "gh" + "u_" + "placeholder_rotating_token")
             self.assertEqual(recorded["args"], ["--no-auto-update", "--no-color", "--allow-all", "--continue"])
+
+            env["SCION_COPILOT_GITHUB_USER_OAUTH"] = ""
+            result = subprocess.run([*base, "--continue"], env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            with open(record_path, encoding="utf-8") as f:
+                recorded = json.load(f)
+            self.assertEqual(recorded["token"], "")
 
             env["GITHUB_TOKEN"] = "gh" + "s_" + "placeholder_installation_token"
             env["SCION_GITHUB_TOKEN_PATH"] = os.path.join(tmp, "missing-token")

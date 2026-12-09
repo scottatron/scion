@@ -3369,7 +3369,11 @@ authDone:
 	if recErr := WriteMoveBundleHomeRecord(agentDir, runCfg); recErr != nil {
 		slog.Warn("Start: failed to write move-bundle home record", "agent", opts.Name, "error", recErr)
 	}
-	if err := stageHarnessResumeArgv(agentHome, noAuthActive, h, runCfg.CommandArgs); err != nil {
+	_, resumeArgs := resolveBaseCommandInputs(finalScionCfg, resolvedHarnessArgs, "")
+	if harness.SupportsModelFlag(h) {
+		resumeArgs = modelCommandArgs(effectiveModel, resumeArgs)
+	}
+	if err := stageHarnessResumeArgv(agentHome, noAuthActive, h, resumeArgs); err != nil {
 		util.Debugf("Start: failed to stage harness resume argv: %v", err)
 	}
 	id, err := m.Runtime.Run(ctx, runCfg)
