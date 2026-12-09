@@ -253,6 +253,7 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 	var totalReady time.Duration
 	var totalConfirm time.Duration
 	var firstSeq0 int64
+	var firstPastedNonce string
 	var haveFirstSeq0 bool
 	pastedAttempts := 0
 
@@ -355,6 +356,12 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 				return res
 			}
 		}
+		if pastedAttempts > 0 && nonce != firstPastedNonce {
+			unlock()
+			res.Attempts = pastedAttempts
+			res.Outcome, res.Stage = OutcomeUnconfirmed, StageConfirm
+			return res
+		}
 		// For buffered verify=none calls, the broker waited outside its
 		// injection lock. A rotation since then requires a nonblocking check.
 		if skipReadyWait && !opts.Interrupt {
@@ -436,6 +443,9 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 				res.Stage = pe.Stage
 			}
 			return res
+		}
+		if pastedAttempts == 0 {
+			firstPastedNonce = nonce
 		}
 		pastedAttempts = attempt
 
