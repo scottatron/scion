@@ -67,6 +67,15 @@ const HarnessReadyFile = "/tmp/scion-harness-ready"
 // HarnessRotationFile gates delivery and readiness hooks during pane replacement.
 const HarnessRotationFile = "/tmp/scion-harness-rotating"
 
+// HarnessRunBoundFile requires readiness hooks to carry their harness run nonce.
+const HarnessRunBoundFile = "/tmp/scion-harness-run-bound"
+
+// HarnessRunNonceEnv is inherited by hooks from their harness process.
+const HarnessRunNonceEnv = "SCION_HARNESS_RUN_NONCE"
+
+// HarnessReadyLockFile serializes readiness marker writes with rotation.
+const HarnessReadyLockFile = "/tmp/scion-harness-ready.lock"
+
 // Harness readiness modes recorded in HarnessInitRunFile.
 const (
 	// ReadyModeHook means the harness reports readiness through its hooks:

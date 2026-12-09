@@ -1501,6 +1501,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 	if err := removeNoFollow(state.HarnessRotationFile); err != nil {
 		log.Warn("Harness readiness: removing stale rotation gate: %v", err)
 	}
+	if err := removeNoFollow(state.HarnessRunBoundFile); err != nil {
+		log.Warn("Harness readiness: removing stale run binding: %v", err)
+	}
 	readyNonce, err := writeInitRunFile(readySpec)
 	if err != nil {
 		log.Warn("Harness readiness: writing init-run file: %v", err)
@@ -1850,12 +1853,17 @@ func RunInit(args []string, opts InitRunOptions) int {
 				activity := statusHandler.CurrentActivity()
 				return activity == state.ActivityIdle || activity == state.ActivityWaitingForInput || activity == state.ActivityGitHubAuthRequired
 			})
-			rotator.resetReady = func() error {
-				_, err := writeInitRunFile(readySpec)
-				return err
+			rotator.resetReady = func() (string, error) {
+				if err := writeFileAtomicNoFollow(state.HarnessRunBoundFile, []byte("bound\n"), 0o644); err != nil {
+					return "", err
+				}
+				return writeInitRunFile(readySpec)
 			}
 			rotator.acquireLock = func(ctx context.Context) (func(), error) {
 				return tmuxdeliver.AcquireDeliverLock(ctx, state.HarnessDeliverLockFile, targetUID, targetGID)
+			}
+			rotator.acquireReadyLock = func(ctx context.Context) (func(), error) {
+				return tmuxdeliver.AcquireDeliverLock(ctx, state.HarnessReadyLockFile, targetUID, targetGID)
 			}
 			rotator.beginRotation = func() error { return writeFileAtomicNoFollow(state.HarnessRotationFile, []byte("rotating\n"), 0o644) }
 			rotator.endRotation = func() error { return removeNoFollow(state.HarnessRotationFile) }

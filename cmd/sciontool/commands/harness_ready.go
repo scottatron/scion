@@ -15,6 +15,7 @@
 package commands
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -25,6 +26,7 @@ import (
 	"time"
 
 	"github.com/GoogleCloudPlatform/scion/pkg/agent/state"
+	"github.com/GoogleCloudPlatform/scion/pkg/agent/tmuxdeliver"
 	"github.com/GoogleCloudPlatform/scion/pkg/api"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/dirfd"
 	"github.com/GoogleCloudPlatform/scion/pkg/sciontool/hooks"
@@ -37,6 +39,8 @@ import (
 // model-start events. Variables only so tests can point them at a temp directory.
 var (
 	initRunFilePath       = state.HarnessInitRunFile
+	harnessRunBoundPath   = state.HarnessRunBoundFile
+	harnessReadyLockPath  = state.HarnessReadyLockFile
 	harnessReadyFilePath  = state.HarnessReadyFile
 	promptEventsFilePath  = state.HarnessPromptEventsFile
 	readyTimedOutFilePath = state.HarnessReadyTimedOutFile
@@ -137,6 +141,13 @@ func markHarnessReady(ev *hooks.Event) {
 	if !hooks.IsReadinessEvent(ev) {
 		return
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	unlock, err := tmuxdeliver.AcquireDeliverLock(ctx, harnessReadyLockPath, 0, 0)
+	if err != nil {
+		return
+	}
+	defer unlock()
 	// Claude auto-compaction fires a mid-turn SessionStart with source=compact
 	// (P0 Claude probe). Ignore it so it is never treated as a fresh boot.
 	if ev != nil && ev.Name == hooks.EventSessionStart && isCompactSessionStart(ev) {
@@ -153,6 +164,11 @@ func markHarnessReady(ev *hooks.Event) {
 	if !ok {
 		log.Debug("harness ready marker: init-run file is not well formed")
 		return
+	}
+	if _, err := os.Lstat(harnessRunBoundPath); err == nil || !errors.Is(err, os.ErrNotExist) {
+		if os.Getenv(state.HarnessRunNonceEnv) != run.Nonce {
+			return
+		}
 	}
 	if existing, err := dirfd.ReadFileNoFollow(harnessReadyFilePath, readinessFileMaxBytes); err == nil {
 		if got, ok := state.ParseReadyMarker(string(existing)); ok && got == run.Nonce {

@@ -35,17 +35,18 @@ const (
 // process in its existing tmux pane, allowing the wrapper to read the fresh
 // token file and continue the current conversation.
 type harnessRotator struct {
-	uid, gid      int
-	tmux          tmuxRunFunc
-	resumeCmd     string
-	staticEnv     map[string]string
-	isIdle        func() bool
-	resetReady    func() error
-	beginRotation func() error
-	endRotation   func() error
-	acquireLock   func(context.Context) (func(), error)
-	pollInterval  time.Duration
-	maxWait       time.Duration
+	uid, gid         int
+	tmux             tmuxRunFunc
+	resumeCmd        string
+	staticEnv        map[string]string
+	isIdle           func() bool
+	resetReady       func() (string, error)
+	beginRotation    func() error
+	endRotation      func() error
+	acquireLock      func(context.Context) (func(), error)
+	acquireReadyLock func(context.Context) (func(), error)
+	pollInterval     time.Duration
+	maxWait          time.Duration
 }
 
 func newHarnessRotator(uid, gid int, resumeCmd string, envOverlay map[string]string, isIdle func() bool) *harnessRotator {
@@ -104,6 +105,13 @@ func (r *harnessRotator) RotateGitHubToken(ctx context.Context) (retErr error) {
 			return fmt.Errorf("harness became busy while waiting for delivery lock")
 		}
 	}
+	if r.acquireReadyLock != nil {
+		unlock, err := r.acquireReadyLock(ctx)
+		if err != nil {
+			return fmt.Errorf("acquiring readiness lock: %w", err)
+		}
+		defer unlock()
+	}
 	for _, name := range githubTokenEnvVars {
 		for _, scope := range [][]string{{"-g"}, {"-t", harnessSessionName}} {
 			args := append([]string{"set-environment"}, scope...)
@@ -139,8 +147,13 @@ func (r *harnessRotator) RotateGitHubToken(ctx context.Context) (retErr error) {
 		return fmt.Errorf("resetting harness launch time: %w", err)
 	}
 	if r.resetReady != nil {
-		if err := r.resetReady(); err != nil {
+		nonce, err := r.resetReady()
+		if err != nil {
 			return fmt.Errorf("resetting harness readiness: %w", err)
+		}
+		out, err := r.tmux(ctx, r.uid, r.gid, "set-environment", "-t", harnessSessionName, state.HarnessRunNonceEnv, nonce)
+		if err != nil {
+			return fmt.Errorf("setting harness run nonce: %w (%s)", err, out)
 		}
 	}
 	out, err = r.tmux(ctx, r.uid, r.gid, "respawn-pane", "-k", "-t", harnessPaneTarget, r.resumeCmd)

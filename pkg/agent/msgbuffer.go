@@ -577,6 +577,9 @@ func (mb *MessageBuffer) flush(agentID, key string, waitForReady bool) {
 
 	var err error
 	for attempt := 1; attempt <= mb.maxFlushAttempts; attempt++ {
+		if attempt > 1 && errors.Is(err, ErrHarnessNotReady) && f.readyWanted {
+			mb.waitReady(mb.closeCtx, agentID, projectID)
+		}
 		if mb.deliverFlush != nil {
 			err = mb.deliverFlush(f)
 		} else {

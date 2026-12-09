@@ -400,6 +400,29 @@ func TestDeliverVerified_RejectsRunChangedWhileWaitingForLock(t *testing.T) {
 	}
 }
 
+func TestDeliverVerified_RechecksRotatedHarnessWithoutWaiting(t *testing.T) {
+	dir := t.TempDir()
+	bound := filepath.Join(dir, "bound")
+	initPath := filepath.Join(dir, "init")
+	if err := os.WriteFile(bound, []byte("bound"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	const nonce = "0123456789abcdef0123456789abcdef"
+	if err := os.WriteFile(initPath, []byte(state.FormatInitRunSpec(nonce, api.ReadySpec{Strategy: state.ReadyStrategyDelay, Settle: 8 * time.Second})), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	current := time.Unix(1000, 0)
+	runner := &fakeVerifiedRunner{hasSession: true, createdAt: 999}
+	slept := false
+	res := DeliverVerified(context.Background(), VerifiedSpec{ReadyStrategy: state.ReadyStrategyDelay, ReadySettle: 8 * time.Second, Verify: state.DeliveryVerifyNone}, "hello", VerifiedOptions{
+		Runner: runner, SkipReadyWait: true, InitRunPath: initPath, LockPath: filepath.Join(dir, "lock"), RotationBoundPath: bound,
+		Now: func() time.Time { return current }, Sleep: func(context.Context, time.Duration) bool { slept = true; return false },
+	})
+	if res.Outcome != OutcomeNotReadyTimeout || runner.pasteCount != 0 || slept {
+		t.Fatalf("result=%+v pastes=%d slept=%v", res, runner.pasteCount, slept)
+	}
+}
+
 func TestDeliverVerified_PromptEventsNonceMismatchIgnored(t *testing.T) {
 	dir := t.TempDir()
 	initPath := filepath.Join(dir, "init-run")

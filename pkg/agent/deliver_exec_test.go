@@ -572,8 +572,8 @@ func TestDeliverExec_VerifyNoneParity_InterruptAndCloseDoNotBlockOnReadiness(t *
 			t.Fatalf("first deliver call (interrupt) = %q, want --interrupt and --no-ready-wait", intJoined)
 		}
 		flushJoined := strings.Join(deliverCalls[1], " ")
-		if strings.Contains(flushJoined, "--interrupt") || strings.Contains(flushJoined, "--no-ready-wait") {
-			t.Fatalf("second deliver call (flush) = %q, want readiness rechecked without --interrupt", flushJoined)
+		if strings.Contains(flushJoined, "--interrupt") || !strings.Contains(flushJoined, "--no-ready-wait") {
+			t.Fatalf("second deliver call (flush) = %q, want --no-ready-wait without --interrupt", flushJoined)
 		}
 	})
 
@@ -803,7 +803,7 @@ func TestDeliverExec_ContainerVerifyHookOverridesGenericBrokerHarness(t *testing
 		}
 
 		// Case 2: broker resolves claude (verify=hook), container reports verify=none
-		// -> broker and container both check readiness for the buffered flush.
+		// -> broker waits outside the injection lock and container rechecks without waiting.
 		var noneReadyProbes atomic.Int32
 		var noneDeliverArgv []string
 		rtNone := &deliverExecMockRuntime{
@@ -854,8 +854,8 @@ func TestDeliverExec_ContainerVerifyHookOverridesGenericBrokerHarness(t *testing
 		if noneReadyProbes.Load() == 0 {
 			t.Fatal("expected broker to run readiness wait when container reports verify=none")
 		}
-		if strings.Contains(strings.Join(noneDeliverArgv, " "), "--no-ready-wait") {
-			t.Fatalf("expected in-container readiness check for buffered delivery, got %v", noneDeliverArgv)
+		if !strings.Contains(strings.Join(noneDeliverArgv, " "), "--no-ready-wait") {
+			t.Fatalf("expected --no-ready-wait when container reports verify=none, got %v", noneDeliverArgv)
 		}
 	})
 }

@@ -114,6 +114,7 @@ type VerifiedOptions struct {
 	PromptEventsPath  string
 	LockPath          string
 	AgentInfoPath     string
+	RotationBoundPath string
 
 	// IsBusy overrides local agent-info.json and hook-event busy detection when
 	// non-nil.
@@ -191,6 +192,10 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 	lockPath := opts.LockPath
 	if lockPath == "" {
 		lockPath = state.HarnessDeliverLockFile
+	}
+	rotationBoundPath := opts.RotationBoundPath
+	if rotationBoundPath == "" {
+		rotationBoundPath = state.HarnessRunBoundFile
 	}
 	readyPoll := opts.ReadyPollInterval
 	if readyPoll <= 0 {
@@ -347,6 +352,18 @@ func DeliverVerified(ctx context.Context, spec VerifiedSpec, text string, opts V
 				}
 				res.Stage = StageReady
 				return res
+			}
+		}
+		// For buffered verify=none calls, the broker waited outside its
+		// injection lock. A rotation since then requires a nonblocking check.
+		if skipReadyWait && !opts.Interrupt {
+			if _, err := os.Lstat(rotationBoundPath); err == nil || !os.IsNotExist(err) {
+				ready, _ := waitReadyInContainer(ctx, opts.Runner, spec, "revalidate", now(), initRunPath, readyMarkerPath, readyTimedOutPath, opts.FileOwnerUID, opts.FileOwnerGID, readyPoll, now, sleep)
+				if !ready {
+					unlock()
+					res.Outcome, res.Stage = OutcomeNotReadyTimeout, StageReady
+					return res
+				}
 			}
 		}
 

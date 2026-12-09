@@ -50,7 +50,7 @@ func TestHarnessRotator(t *testing.T) {
 		r := &harnessRotator{resumeCmd: "agent --continue"}
 		r.beginRotation = func() error { calls = append(calls, "gate"); return nil }
 		r.endRotation = func() error { calls = append(calls, "ungate"); return nil }
-		r.resetReady = func() error { calls = append(calls, "reset"); return nil }
+		r.resetReady = func() (string, error) { calls = append(calls, "reset"); return "run-nonce", nil }
 		r.tmux = func(_ context.Context, _, _ int, args ...string) ([]byte, error) {
 			calls = append(calls, args[0])
 			return nil, nil
@@ -58,13 +58,13 @@ func TestHarnessRotator(t *testing.T) {
 		if err := r.RotateGitHubToken(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		if !reflect.DeepEqual(calls[len(calls)-5:], []string{"gate", "set-option", "reset", "respawn-pane", "ungate"}) {
+		if !reflect.DeepEqual(calls[len(calls)-6:], []string{"gate", "set-option", "reset", "set-environment", "respawn-pane", "ungate"}) {
 			t.Fatalf("rotation order: %v", calls)
 		}
 	})
 	t.Run("readiness reset failure prevents respawn", func(t *testing.T) {
 		want := errors.New("cannot reset readiness")
-		r := &harnessRotator{resumeCmd: "agent --continue", resetReady: func() error { return want }}
+		r := &harnessRotator{resumeCmd: "agent --continue", resetReady: func() (string, error) { return "", want }}
 		r.tmux = func(_ context.Context, _, _ int, args ...string) ([]byte, error) {
 			if args[0] == "respawn-pane" {
 				t.Fatal("respawned without readiness reset")
