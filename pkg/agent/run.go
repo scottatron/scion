@@ -3373,7 +3373,10 @@ authDone:
 	if harness.SupportsModelFlag(h) {
 		resumeArgs = modelCommandArgs(effectiveModel, resumeArgs)
 	}
-	if err := stageHarnessResumeArgv(agentHome, noAuthActive, h, resumeArgs); err != nil {
+	// Copilot can acquire user OAuth credentials in pre-start even when
+	// auth resolution requested the capture-auth shell.
+	skipResumeArgv := noAuthActive && (h == nil || h.Name() != "copilot")
+	if err := stageHarnessResumeArgv(agentHome, skipResumeArgv, h, resumeArgs); err != nil {
 		util.Debugf("Start: failed to stage harness resume argv: %v", err)
 	}
 	id, err := m.Runtime.Run(ctx, runCfg)

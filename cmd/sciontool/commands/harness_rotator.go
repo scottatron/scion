@@ -324,6 +324,38 @@ func stripHarnessWrapper(wrapper string) string {
 	return strings.TrimSpace(wrapper)
 }
 
+const copilotOAuthMarker = "SCION_COPILOT_GITHUB_USER_OAUTH"
+
+func isCopilotOAuthLaunch(childArgs []string, startCommand string) bool {
+	wrapper, ok := unwrapAgentWindowCommand(childArgs)
+	if !ok && len(childArgs) == 3 && strings.Contains(childArgs[2], `"$SCION_START_CMD"`) {
+		wrapper, ok = unwrapAgentWindowCommand([]string{childArgs[0], childArgs[1], startCommand})
+	}
+	return ok && strings.HasPrefix(wrapper, `if [ "${SCION_COPILOT_GITHUB_USER_OAUTH:-}" = 1 ]`)
+}
+
+func provisionedCopilotOAuthReady(overlay map[string]string, tokenPath string) bool {
+	if overlay[copilotOAuthMarker] != "1" {
+		return false
+	}
+	data, err := dirfd.ReadFileNoFollow(tokenPath, 4096)
+	if err != nil {
+		return false
+	}
+	line := strings.TrimSuffix(string(data), "\n")
+	if strings.Contains(line, "\n") {
+		return false
+	}
+	// Match awk's default field separators in the pane guard.
+	token, ok := strings.CutPrefix(strings.Trim(line, " \t"), "ghu_")
+	if !ok || token == "" {
+		return false
+	}
+	return !strings.ContainsFunc(token, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9')
+	})
+}
+
 func isNoAuthChildCommand(childArgs []string) bool {
 	wrapper, ok := unwrapAgentWindowCommand(childArgs)
 	if !ok {

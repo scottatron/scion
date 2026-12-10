@@ -282,6 +282,51 @@ func TestHarnessResumeCommandRejectsNoAuthCommands(t *testing.T) {
 	}
 }
 
+func TestCopilotOAuthLaunchDetection(t *testing.T) {
+	wrapper := `if [ "${SCION_COPILOT_GITHUB_USER_OAUTH:-}" = 1 ]; then copilot; else exec bash; fi`
+	start := tmuxAgentWindowShPrefix + shellQuoteSingle(wrapper)[1:]
+	if !isCopilotOAuthLaunch([]string{"sh", "-c", start}, "") {
+		t.Fatal("conditional Copilot pane not recognized")
+	}
+	if !isCopilotOAuthLaunch([]string{"sh", "-c", `mount-fuse && exec sh -c "$SCION_START_CMD"`}, start) {
+		t.Fatal("conditional Copilot pane via SCION_START_CMD not recognized")
+	}
+	if isCopilotOAuthLaunch([]string{"sh", "-c", "echo hello"}, start) {
+		t.Fatal("recognized an unused SCION_START_CMD")
+	}
+}
+
+func TestProvisionedCopilotOAuthReady(t *testing.T) {
+	for _, tc := range []struct {
+		name, marker, token string
+		want                bool
+	}{
+		{name: "validated overlay and user token", marker: "1", token: " ghu_aBC123 \n", want: true},
+		{name: "missing marker", token: "ghu_aBC123"},
+		{name: "missing token", marker: "1"},
+		{name: "wrong token type", marker: "1", token: "ghs_aBC123"},
+		{name: "prefix only", marker: "1", token: "ghu_"},
+		{name: "multiline token", marker: "1", token: "ghu_aBC123\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "token")
+			if tc.token != "" {
+				if err := os.WriteFile(path, []byte(tc.token), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			overlay := map[string]string{copilotOAuthMarker: tc.marker}
+			if got := provisionedCopilotOAuthReady(overlay, path); got != tc.want {
+				t.Fatalf("provisionedCopilotOAuthReady = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestExtractHarnessCommandLineAcceptsBinShShapes(t *testing.T) {
 	for _, outerShell := range []string{"sh", "/bin/sh"} {
 		for _, prefix := range []string{tmuxAgentWindowShPrefix, tmuxAgentWindowBinShPrefix} {
