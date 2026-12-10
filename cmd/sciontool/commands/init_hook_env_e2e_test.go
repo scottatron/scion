@@ -179,3 +179,64 @@ func TestRunInit_HookWithheldEnvSurvivesReExecAndWiresLifecycleManager(t *testin
 		t.Error("LifecycleManager.Withheld.Withholds(OPERATOR_KEY) = true, want false")
 	}
 }
+
+func TestRunInit_LaunchesCopilotAfterPreStartOAuth(t *testing.T) {
+	for _, tc := range []struct {
+		name, ambientMarker, overlay, token, want string
+	}{
+		{"provisioned", "0", `{"SCION_COPILOT_GITHUB_USER_OAUTH":"1"}`, "ghu_fake", "copilot"},
+		{"missing token", "1", `{"SCION_COPILOT_GITHUB_USER_OAUTH":"1"}`, "", "capture-auth"},
+		{"ambient marker only", "1", `{}`, "ghu_fake", "capture-auth"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// Init's dirfd operations require an absolute path without symlinks.
+			tempDir, err := filepath.EvalSymlinks(os.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("TMPDIR", tempDir)
+			f := newRunInitStagedFixture(t)
+			home := f.agentHome
+			bundle := filepath.Join(home, ".scion", "harness")
+			hookDir := filepath.Join(home, "hooks")
+			preStart := filepath.Join(hookDir, "pre-start.d")
+			for _, dir := range []string{bundle, preStart} {
+				if err := os.MkdirAll(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			overlayPath := filepath.Join(bundle, "env.json")
+			manifest := `{"harness_config":{"harness":"copilot","provisioner":{"type":"container-script"}},"outputs":{"env":"$HOME/.scion/harness/env.json"}}`
+			if err := os.WriteFile(filepath.Join(bundle, "manifest.json"), []byte(manifest), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tokenPath := filepath.Join(home, "github-token")
+			script := "#!/bin/sh\nset -e\nprintf '%s' " + shellQuoteSingle(tc.overlay) + " > " + shellQuoteSingle(overlayPath) + "\n"
+			if tc.token != "" {
+				script += "printf '%s' " + shellQuoteSingle(tc.token) + " > " + shellQuoteSingle(tokenPath) + "\n"
+			}
+			if err := os.WriteFile(filepath.Join(preStart, "provision"), []byte(script), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("SCION_HOOKS_DIR", hookDir)
+			t.Setenv("SCION_GITHUB_TOKEN_PATH", tokenPath)
+			t.Setenv("GITHUB_TOKEN", "")
+			t.Setenv(copilotOAuthMarker, tc.ambientMarker)
+			// Use the runtime's tmux argv shape and run its stand-in pane in
+			// the child process, with the real supervisor-merged environment.
+			result := filepath.Join(home, "pane")
+			wrapper := `if [ "${SCION_COPILOT_GITHUB_USER_OAUTH:-}" = 1 ]; then printf copilot; else printf capture-auth; fi > ` + shellQuoteSingle(result)
+			start := `tmux() { shift 6; "$@"; }; ` + tmuxAgentWindowShPrefix + shellQuoteSingle(wrapper)[1:]
+			code := RunInit([]string{"sh", "-c", start}, InitRunOptions{
+				DisableTermSignalForwarding: true, DisableReExec: true, DisablePortForwarding: true,
+			})
+			if code != 0 {
+				t.Fatalf("RunInit() = %d, want 0\n%s", code, f.readLog())
+			}
+			got, err := os.ReadFile(result)
+			if err != nil || string(got) != tc.want {
+				t.Fatalf("pane = %q, %v, want %q", got, err, tc.want)
+			}
+		})
+	}
+}
