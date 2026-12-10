@@ -34,7 +34,7 @@ func TestHarnessResumeCommandRejectsFIFO(t *testing.T) {
 		t.Fatal(err)
 	}
 	result := make(chan string, 1)
-	go func() { result <- harnessResumeCommand(home, nil) }()
+	go func() { result <- harnessResumeCommand(home, nil, false) }()
 	select {
 	case got := <-result:
 		if got != "" {

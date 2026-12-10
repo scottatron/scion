@@ -179,30 +179,45 @@ func quotedOrEmptyCmdLine(args []string, refs map[string]string) string {
 // (error out, or fall back to a placeholder command).
 func harnessCmdLine(cfg RunConfig, opts harnessCmdLineOptions) (cmdLine string, ok bool) {
 	if cfg.NoAuth {
-		return buildNoAuthCmdLine(cfg.NoAuthMessage, cfg.NoAuthCommand), true
-	}
-	if cfg.Harness != nil {
-		harnessArgs := cfg.Harness.GetCommand(cfg.Task, cfg.Resume, cfg.CommandArgs)
-		if cfg.Resume && opts.FreshStartOnFailedResume {
-			freshArgs := cfg.Harness.GetCommand(cfg.Task, false, cfg.CommandArgs)
-			if !slices.Equal(harnessArgs, freshArgs) {
-				return resumeFallbackCmdLine(harnessArgs, freshArgs), true
-			}
+		fallback := buildNoAuthCmdLine(cfg.NoAuthMessage, cfg.NoAuthCommand)
+		if cfg.Harness == nil || cfg.Harness.Name() != "copilot" {
+			return fallback, true
 		}
-		line := quotedOrEmptyCmdLine(harnessArgs, nil)
-		// When a generic exec-form harness runs the raw task string as argv[0]
-		// and the task contains spaces or shell metacharacters, surface a hint
-		// on exit 127 without altering the command or its exit status.
-		if len(harnessArgs) == 1 && cfg.Task != "" && harnessArgs[0] == cfg.Task && looksLikeShellCommand(cfg.Task) {
-			line = fmt.Sprintf(
-				`%s; scion_rc=$?; if [ "$scion_rc" -eq 127 ]; then printf '%%s\n' %s >&2; fi; (exit "$scion_rc")`,
-				line,
-				shellQuote(genericExecForm127Hint),
-			)
-		}
-		return line, true
+		normal := configuredHarnessCmdLine(cfg, opts)
+		// The pane runs after init loads the provisioner's overlay and as
+		// the same user that will need to read the token in Copilot.
+		return `if [ "${SCION_COPILOT_GITHUB_USER_OAUTH:-}" = 1 ] &&
+    token_path=${SCION_GITHUB_TOKEN_PATH:-/tmp/.github-token} &&
+    [ -f "$token_path" ] && [ -r "$token_path" ] &&
+    LC_ALL=C awk 'NR != 1 || NF != 1 || $1 !~ /^ghu_[[:alnum:]]+$/ { exit 1 } END { if (NR != 1) exit 1 }' 2>/dev/null < "$token_path"; then
+` + normal + "\nelse\n" + fallback + "\nfi", true
 	}
-	return "", false
+	if cfg.Harness == nil {
+		return "", false
+	}
+	return configuredHarnessCmdLine(cfg, opts), true
+}
+
+func configuredHarnessCmdLine(cfg RunConfig, opts harnessCmdLineOptions) string {
+	harnessArgs := cfg.Harness.GetCommand(cfg.Task, cfg.Resume, cfg.CommandArgs)
+	if cfg.Resume && opts.FreshStartOnFailedResume {
+		freshArgs := cfg.Harness.GetCommand(cfg.Task, false, cfg.CommandArgs)
+		if !slices.Equal(harnessArgs, freshArgs) {
+			return resumeFallbackCmdLine(harnessArgs, freshArgs)
+		}
+	}
+	line := quotedOrEmptyCmdLine(harnessArgs, nil)
+	// When a generic exec-form harness runs the raw task string as argv[0]
+	// and the task contains spaces or shell metacharacters, surface a hint
+	// on exit 127 without altering the command or its exit status.
+	if len(harnessArgs) == 1 && cfg.Task != "" && harnessArgs[0] == cfg.Task && looksLikeShellCommand(cfg.Task) {
+		line = fmt.Sprintf(
+			`%s; scion_rc=$?; if [ "$scion_rc" -eq 127 ]; then printf '%%s\n' %s >&2; fi; (exit "$scion_rc")`,
+			line,
+			shellQuote(genericExecForm127Hint),
+		)
+	}
+	return line
 }
 
 // quotedArgsLine shell-quotes each argument and joins them with spaces. An

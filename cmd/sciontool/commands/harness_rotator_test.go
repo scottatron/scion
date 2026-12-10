@@ -204,7 +204,7 @@ func TestHarnessResumeRequiresStagedArgv(t *testing.T) {
 	if err := os.WriteFile(config, []byte("command:\n  base: [claude]\n  resume_flag: --continue\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if got := harnessResumeCommand(home, nil); got != "" {
+	if got := harnessResumeCommand(home, nil, false); got != "" {
 		t.Fatalf("unexpected fallback: %q", got)
 	}
 }
@@ -234,7 +234,7 @@ func TestHarnessResumeCommandConsumesStagedArgv(t *testing.T) {
 	if err := os.WriteFile(stagedPath, []byte(`{"argv":["claude","--continue","--model","opus"]}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	got := harnessResumeCommand(home, nil)
+	got := harnessResumeCommand(home, nil, false)
 	decodedWords, ok := parseShellWords(strings.TrimPrefix(got, "sh -c "))
 	if !ok || len(decodedWords) != 1 {
 		t.Fatalf("staged resume command is not wrapped: %q", got)
@@ -258,7 +258,7 @@ func TestHarnessResumeCommandRejectsUnsafeStagedArgv(t *testing.T) {
 	if err := os.Symlink(target, path); err != nil {
 		t.Fatal(err)
 	}
-	if got := harnessResumeCommand(home, nil); got != "" {
+	if got := harnessResumeCommand(home, nil, false); got != "" {
 		t.Fatalf("accepted symlink: %q", got)
 	}
 	if err := os.Remove(path); err != nil {
@@ -267,7 +267,7 @@ func TestHarnessResumeCommandRejectsUnsafeStagedArgv(t *testing.T) {
 	if err := os.WriteFile(path, make([]byte, (1<<20)+1), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if got := harnessResumeCommand(home, nil); got != "" {
+	if got := harnessResumeCommand(home, nil, false); got != "" {
 		t.Fatalf("accepted oversized file: %q", got)
 	}
 }
@@ -276,9 +276,88 @@ func TestHarnessResumeCommandRejectsNoAuthCommands(t *testing.T) {
 	for _, command := range []string{"exec bash", "printf 'no auth'; exec bash"} {
 		wrapper := command + "; scion_hrc=$?; (umask 077; tmux capture-pane -p -J -S -40 -t \"$TMUX_PANE\" > " + state.HarnessTailFile + ") 2>/dev/null; echo $scion_hrc > " + state.HarnessExitCodeFile
 		child := []string{"/bin/sh", "-c", tmuxAgentWindowBinShPrefix + shellQuoteSingle(wrapper)[1:] + " \\; set-option"}
-		if got := harnessResumeCommand(t.TempDir(), child); got != "" {
+		if got := harnessResumeCommand(t.TempDir(), child, false); got != "" {
 			t.Errorf("no-auth command %q produced resume command %q", command, got)
 		}
+	}
+}
+
+func TestCopilotOAuthLaunchDetection(t *testing.T) {
+	wrapper := `if [ "${SCION_COPILOT_GITHUB_USER_OAUTH:-}" = 1 ]; then copilot; else exec bash; fi`
+	start := tmuxAgentWindowShPrefix + shellQuoteSingle(wrapper)[1:]
+	if !isCopilotOAuthLaunch([]string{"sh", "-c", start}, "") {
+		t.Fatal("conditional Copilot pane not recognized")
+	}
+	if !isCopilotOAuthLaunch([]string{"sh", "-c", `mount-fuse && exec sh -c "$SCION_START_CMD"`}, start) {
+		t.Fatal("conditional Copilot pane via SCION_START_CMD not recognized")
+	}
+	if isCopilotOAuthLaunch([]string{"sh", "-c", "echo hello"}, start) {
+		t.Fatal("recognized an unused SCION_START_CMD")
+	}
+}
+
+func TestHarnessResumeCommandRequiresReadyCopilotOAuth(t *testing.T) {
+	home, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(home, ".scion", "harness", "inputs", "resume-argv.json")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"argv":["copilot","--continue"]}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wrapper := `if [ "${SCION_COPILOT_GITHUB_USER_OAUTH:-}" = 1 ]; then copilot -i 'original task'; else exec bash; fi`
+	child := []string{"sh", "-c", tmuxAgentWindowShPrefix + shellQuoteSingle(wrapper)[1:]}
+	fallbackResume := harnessResumeCommand(home, child, true)
+	if fallbackResume != "" {
+		t.Fatalf("capture-auth shell has a resume command: %q", fallbackResume)
+	}
+	rotator := &harnessRotator{
+		resumeCmd: fallbackResume,
+		tmux: func(context.Context, int, int, ...string) ([]byte, error) {
+			t.Fatal("rotation attempted to respawn the capture-auth shell")
+			return nil, nil
+		},
+	}
+	if err := rotator.RotateGitHubToken(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	want := wrapHarnessResumeCommand("'copilot' '--continue'")
+	if got := harnessResumeCommand(home, child, false); got != want {
+		t.Fatalf("resume command = %q, want staged task-free argv %q", got, want)
+	}
+}
+
+func TestProvisionedCopilotOAuthReady(t *testing.T) {
+	for _, tc := range []struct {
+		name, marker, token string
+		want                bool
+	}{
+		{name: "validated overlay and user token", marker: "1", token: " ghu_aBC123 \n", want: true},
+		{name: "missing marker", token: "ghu_aBC123"},
+		{name: "missing token", marker: "1"},
+		{name: "wrong token type", marker: "1", token: "ghs_aBC123"},
+		{name: "prefix only", marker: "1", token: "ghu_"},
+		{name: "multiline token", marker: "1", token: "ghu_aBC123\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir, err := filepath.EvalSymlinks(t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(dir, "token")
+			if tc.token != "" {
+				if err := os.WriteFile(path, []byte(tc.token), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			overlay := map[string]string{copilotOAuthMarker: tc.marker}
+			if got := provisionedCopilotOAuthReady(overlay, path); got != tc.want {
+				t.Fatalf("provisionedCopilotOAuthReady = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }
 

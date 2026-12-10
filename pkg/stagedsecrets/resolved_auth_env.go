@@ -92,6 +92,7 @@ var harnessStrippedEnvNames = []string{
 	"SCION_TRANSPORT_TOKEN_FILE", // stripped on the refused-start path; init sets it for children otherwise
 	"SCION_EXTRA_PATH",
 	"SCION_NATIVE_TELEMETRY_POLICY",
+	"SCION_COPILOT_GITHUB_USER_OAUTH",
 }
 
 // HarnessStrippedEnvNames returns a copy of the names sciontool init

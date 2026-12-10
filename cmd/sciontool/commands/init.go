@@ -1291,6 +1291,18 @@ func RunInit(args []string, opts InitRunOptions) int {
 		reportInitFailure(agentHome, overlayErr)
 		return 1
 	}
+	copilotOAuthLaunch := isCopilotOAuthLaunch(rawChildArgs, os.Getenv("SCION_START_CMD"))
+	copilotOAuthReady := false
+	if copilotOAuthLaunch {
+		// Only the validated provisioner overlay can enable this launch path.
+		// Runtime and staged auth env otherwise take precedence in the child.
+		_ = os.Unsetenv(copilotOAuthMarker)
+		delete(resolvedAuthEnv, copilotOAuthMarker)
+		copilotOAuthReady = provisionedCopilotOAuthReady(harnessEnvOverlay, hub.GitHubTokenPath())
+		if !copilotOAuthReady {
+			delete(harnessEnvOverlay, copilotOAuthMarker)
+		}
+	}
 	// Report the settled usage-source decision for the telemetry.health
 	// event (WP3); only SCION_USAGE_SOURCE is read from the overlay.
 	telemetryPipeline.SettleUsageSource(harnessEnvOverlay, nativeTelemetryPolicy)
@@ -1433,6 +1445,9 @@ func RunInit(args []string, opts InitRunOptions) int {
 		} else if len(keys) > 0 {
 			log.Error("SCION_SECRET_KEYS is set but hub client is not configured — cannot fetch secrets")
 		}
+	}
+	if copilotOAuthLaunch {
+		delete(secretOverrides, copilotOAuthMarker)
 	}
 
 	// Before the harness starts, drop the session-metrics tombstone the
@@ -1857,7 +1872,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 		_, userTokenMode := os.LookupEnv(hub.EnvGitHubTokenGeneration)
 		if (hub.IsGitHubAppEnabled() || userTokenMode) && hubClient != nil && hubClient.IsConfigured() {
 			tokenPath := hub.GitHubTokenPath()
-			resumeCmd := harnessResumeCommand(agentHome, rawChildArgs)
+			resumeCmd := harnessResumeCommand(agentHome, rawChildArgs, copilotOAuthLaunch && !copilotOAuthReady)
 			rotator := newHarnessRotator(targetUID, targetGID, resumeCmd, harnessEnvOverlay, func() bool {
 				activity := statusHandler.CurrentActivity()
 				return activity == state.ActivityIdle || activity == state.ActivityWaitingForInput || activity == state.ActivityGitHubAuthRequired
