@@ -48,6 +48,7 @@ var harnessStripNameExprs = map[string]string{
 	"transportauth.EnvTransportTokenExpiry": transportauth.EnvTransportTokenExpiry,
 	"transportauth.EnvTransportTokenFile":   transportauth.EnvTransportTokenFile,
 	"hooks.NativeTelemetryPolicyKey":        hooks.NativeTelemetryPolicyKey,
+	"copilotOAuthMarker":                    copilotOAuthMarker,
 }
 
 // isHarnessStripCall reports whether call is os.Unsetenv(name) or
