@@ -1872,10 +1872,7 @@ func RunInit(args []string, opts InitRunOptions) int {
 		_, userTokenMode := os.LookupEnv(hub.EnvGitHubTokenGeneration)
 		if (hub.IsGitHubAppEnabled() || userTokenMode) && hubClient != nil && hubClient.IsConfigured() {
 			tokenPath := hub.GitHubTokenPath()
-			var resumeCmd string
-			if !copilotOAuthLaunch || copilotOAuthReady {
-				resumeCmd = harnessResumeCommand(agentHome, rawChildArgs)
-			}
+			resumeCmd := harnessResumeCommand(agentHome, rawChildArgs, copilotOAuthLaunch && !copilotOAuthReady)
 			rotator := newHarnessRotator(targetUID, targetGID, resumeCmd, harnessEnvOverlay, func() bool {
 				activity := statusHandler.CurrentActivity()
 				return activity == state.ActivityIdle || activity == state.ActivityWaitingForInput || activity == state.ActivityGitHubAuthRequired

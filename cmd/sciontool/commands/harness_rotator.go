@@ -448,8 +448,10 @@ func readSingleQuotedContent(s string) (string, string, bool) {
 }
 
 // harnessResumeCommand uses only the broker-staged, task-free resume argv.
-func harnessResumeCommand(agentHome string, rawChildArgs []string) string {
-	if isNoAuthChildCommand(rawChildArgs) {
+// captureAuthFallback covers a conditional Copilot launch that stayed in the
+// capture-auth shell after init checked provisioning.
+func harnessResumeCommand(agentHome string, rawChildArgs []string, captureAuthFallback bool) string {
+	if captureAuthFallback || isNoAuthChildCommand(rawChildArgs) {
 		return ""
 	}
 	stagedPath := filepath.Join(agentHome, ".scion", "harness", "inputs", "resume-argv.json")
